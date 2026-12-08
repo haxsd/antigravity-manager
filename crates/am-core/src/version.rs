@@ -1,4 +1,3 @@
-use crate::types::TargetHost;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -64,16 +63,11 @@ pub fn extract_semver(raw: &str) -> Option<String> {
 
 /// 检测目标宿主版本（跨平台静态读取，支持内存缓存与指定路径）
 pub fn get_antigravity_version_with_path(
-    target: TargetHost,
     preferred_path: Option<&Path>,
 ) -> Result<AntigravityVersion> {
-    let cache_key = format!(
-        "{:?}:{}",
-        target,
-        preferred_path
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
-    );
+    let cache_key = preferred_path
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
 
     if let Ok(guard) = VERSION_CACHE.lock() {
         if let Some((ver, timestamp)) = guard.get(&cache_key) {
@@ -85,8 +79,8 @@ pub fn get_antigravity_version_with_path(
 
     let exe_path = preferred_path
         .map(|p| p.to_path_buf())
-        .or_else(|| locate_target_executable(target))
-        .ok_or_else(|| anyhow!("Unable to locate executable for target {:?}", target))?;
+        .or_else(locate_target_executable)
+        .ok_or_else(|| anyhow!("Unable to locate Antigravity executable"))?;
 
     let res: Result<AntigravityVersion> = {
         #[cfg(target_os = "macos")]
@@ -119,14 +113,14 @@ pub fn get_antigravity_version_with_path(
     res
 }
 
-/// 获取指定目标的版本
-pub fn get_antigravity_version(target: TargetHost) -> Result<AntigravityVersion> {
-    get_antigravity_version_with_path(target, None)
+/// 获取 Antigravity 客户端版本
+pub fn get_antigravity_version() -> Result<AntigravityVersion> {
+    get_antigravity_version_with_path(None)
 }
 
-/// 探查宿主可执行文件或 .app 包路径
-pub fn locate_target_executable(target: TargetHost) -> Option<PathBuf> {
-    let is_ide = matches!(target, TargetHost::Ide);
+/// 探查 Antigravity 客户端可执行文件或 .app 包路径
+pub fn locate_target_executable() -> Option<PathBuf> {
+    let is_ide = false;
 
     #[cfg(target_os = "macos")]
     {

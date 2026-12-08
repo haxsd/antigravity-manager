@@ -8,37 +8,12 @@ pub use models::*;
 pub use realtime::*;
 
 use crate::storage::StorageManager;
-use crate::types::TargetHost;
 use am_local_usage::antigravity::{map_physical_model, transcript};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
-
-fn host_id(host: TargetHost) -> &'static str {
-    match host {
-        TargetHost::Agy => "cli",
-        TargetHost::App => "app",
-        TargetHost::Plugin => "plugin",
-        TargetHost::Ide => "ide",
-        TargetHost::All => "all",
-    }
-}
-
-fn session_host(path: &Path, default: TargetHost) -> TargetHost {
-    for root in path
-        .ancestors()
-        .filter(|dir| dir.parent().and_then(Path::file_name) == Some(".gemini".as_ref()))
-    {
-        match root.file_name().and_then(|name| name.to_str()) {
-            Some("antigravity-cli") => return TargetHost::Agy,
-            Some("antigravity-ide") => return TargetHost::Ide,
-            _ => {}
-        }
-    }
-    default
-}
 
 fn session_roots(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     ["antigravity", "antigravity-ide", "antigravity-cli"]
@@ -105,7 +80,7 @@ pub(crate) fn discover_sessions(home: &Path) -> HashMap<String, SessionFiles> {
 pub struct StatsEngine;
 
 struct TranscriptTurn {
-    host: TargetHost,
+    host: String,
     conv_id: String,
     step_index: u64,
     created_at_ts: i64,
@@ -447,7 +422,7 @@ impl StatsEngine {
                     for &step_ts_ms in &cached.step_timestamps {
                         if in_range(step_ts_ms) {
                             *host_steps
-                                .entry(host_id(session_host(&db_path, TargetHost::Ide)))
+                                .entry("app")
                                 .or_default()
                                 .entry(ws_name.clone())
                                 .or_default() += 1;
@@ -575,7 +550,7 @@ impl StatsEngine {
                             .or_insert(0) += tot;
 
                         turns.push(TranscriptTurn {
-                            host: session_host(&db_path, TargetHost::Ide),
+                            host: "app".to_string(),
                             conv_id: conv_id.clone(),
                             step_index: t.step_index,
                             created_at_ts: t.created_at_ts,
@@ -659,7 +634,7 @@ impl StatsEngine {
             for &step_ts_ms in &cached.step_timestamps {
                 if in_range(step_ts_ms) {
                     *host_steps
-                        .entry(host_id(session_host(transcript_path, TargetHost::Ide)))
+                        .entry("app")
                         .or_default()
                         .entry(ws_name.clone())
                         .or_default() += 1;
@@ -733,7 +708,7 @@ impl StatsEngine {
                 *w_agg.model_tokens.entry(t.model.clone()).or_insert(0) += tot;
 
                 turns.push(TranscriptTurn {
-                    host: session_host(transcript_path, TargetHost::Ide),
+                    host: "app".to_string(),
                     conv_id: conv_id.clone(),
                     step_index: t.step_index,
                     created_at_ts: t.created_at_ts,
@@ -928,11 +903,7 @@ impl StatsEngine {
         report.session_contexts = session_contexts;
 
         // 5. 模型矩阵 (by_model) - 基于真实耗时计算各模型独立 tok/s、峰值与工作区分布
-        let group_email = if turns.iter().any(|t| t.host == TargetHost::Agy) {
-            "Unattributed"
-        } else {
-            &active_ide_email
-        };
+        let group_email = active_ide_email.as_str();
         let mut by_model = Vec::new();
         for (m_name, agg) in &model_aggs {
             let m_tot = agg.input + agg.output + agg.cache;
@@ -1109,7 +1080,7 @@ impl StatsEngine {
             let mut sessions = HashSet::new();
             let mut tokens = 0;
             let mut requests = 0;
-            for turn in turns.iter().filter(|t| host_id(t.host) == id) {
+            for turn in turns.iter().filter(|t| t.host.as_str() == id) {
                 sessions.insert(&turn.conv_id);
                 tokens += turn.input_tokens + turn.cache_tokens + turn.output_tokens;
                 requests += 1;
@@ -1278,17 +1249,9 @@ impl StatsEngine {
                 ),
                 timestamp: turn.created_at_ts,
                 time_str: turn.time_str.clone(),
-                account_id: if turn.host == TargetHost::Agy {
-                    None
-                } else {
-                    Some("ide_active".to_owned())
-                },
-                account_email: if turn.host == TargetHost::Agy {
-                    None
-                } else {
-                    Some(active_ide_email.clone())
-                },
-                host_target: turn.host,
+                account_id: Some("ide_active".to_owned()),
+                account_email: Some(active_ide_email.clone()),
+                host_target: turn.host.clone(),
                 requested_model: turn.model.clone(),
                 physical_model: if !turn.physical_model.is_empty() {
                     turn.physical_model.clone()
@@ -1407,14 +1370,7 @@ impl StatsEngine {
             };
             let saved_cost = (cached as f64 / 1_000_000.0) * (0.15 - 0.0375);
 
-            let host_target = if turns
-                .iter()
-                .any(|turn| turn.conv_id == active_session_id && turn.host == TargetHost::Agy)
-            {
-                "Antigravity CLI (agy)".to_owned()
-            } else {
-                format!("Antigravity IDE ({})", active_ide_email)
-            };
+            let host_target = format!("Antigravity Desktop ({})", active_ide_email);
             report.active_context = Some(ContextWindowSnapshot {
                 session_id: active_session_id,
                 title: active_session_title,
@@ -1571,45 +1527,25 @@ mod tests {
     use super::StatsEngine;
 
     #[test]
-    fn counts_cli_sessions_and_deduplicates_shared_ids() {
+    fn counts_client_sessions_from_antigravity_brain() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        for (host, id) in [
-            ("antigravity", "shared"),
-            ("antigravity-cli", "shared"),
-            ("antigravity-cli", "cli-only"),
-        ] {
-            let logs = root
-                .join(".gemini")
-                .join(host)
-                .join("brain")
-                .join(id)
-                .join(".system_generated/logs");
-            std::fs::create_dir_all(&logs).unwrap();
-            std::fs::write(logs.join("transcript.jsonl"), r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","input_tokens":12,"output_tokens":4}"#).unwrap();
-        }
-        assert_eq!(StatsEngine::count_requests_in(&root), 2);
-        let ide_logs = root.join(".gemini/antigravity-ide/brain/ide-only/.system_generated/logs");
-        std::fs::create_dir_all(&ide_logs).unwrap();
-        std::fs::write(ide_logs.join("transcript.jsonl"), r#"{"type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","usage":{"prompt_tokens":6,"cached_content_token_count":3,"candidates_token_count":2}}"#).unwrap();
+        let logs = root
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("sess-1")
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","input_tokens":12,"output_tokens":4}"#).unwrap();
+
         let storage = crate::storage::StorageManager::with_dir(root.join("manager")).unwrap();
         let report = StatsEngine::report_for_home(&storage, &root, None, None).unwrap();
-        assert_eq!((report.total_requests, report.total_tokens), (3, 43));
-        assert_eq!(
-            report
-                .by_host
-                .iter()
-                .map(|row| row.total_tokens)
-                .sum::<u64>(),
-            43
-        );
+        assert_eq!(report.total_requests, 1);
+        assert_eq!(report.total_tokens, 16);
         assert!(report
             .by_host
             .iter()
-            .any(|row| row.host_id == "cli" && row.total_tokens >= 16));
-        assert!(report
-            .by_host
-            .iter()
-            .any(|row| row.host_id == "ide" && row.total_tokens >= 11));
+            .any(|row| row.host_id == "app" && row.total_tokens == 16));
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
     }

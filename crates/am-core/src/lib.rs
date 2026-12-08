@@ -580,12 +580,7 @@ impl AntigravityManager {
     }
 
     /// 执行热切换
-    pub fn switch_account(
-        &self,
-        query: &str,
-        target: TargetHost,
-        restart: bool,
-    ) -> Result<Account> {
+    pub fn switch_account(&self, query: &str, restart: bool) -> Result<Account> {
         let mut account = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found matching query: {}", query))?;
@@ -596,20 +591,13 @@ impl AntigravityManager {
             let _ = self.storage.save_account(&account);
         }
 
-        switcher::SwitchEngine::switch(&account, target, restart)?;
+        switcher::SwitchEngine::switch(&account, restart)?;
         switcher::SwitchEngine::invalidate_active_hosts_cache();
 
         account.last_used = Some(chrono::Utc::now().timestamp());
         let _ = self.storage.save_account(&account);
 
-        let target_str = match target {
-            TargetHost::App => "app",
-            TargetHost::Ide => "ide",
-            TargetHost::Plugin => "plugin",
-            TargetHost::Agy => "agy",
-            TargetHost::All => "all",
-        };
-        let _ = self.storage.set_active_account_id(target_str, &account.id);
+        let _ = self.storage.set_active_account_id("app", &account.id);
 
         Ok(account)
     }
@@ -1172,7 +1160,6 @@ impl AntigravityManager {
     /// 按策略智能选号并自动切换到指定宿主
     pub fn smart_switch(
         &self,
-        target: TargetHost,
         strategy: Option<&str>,
         prefer: Option<&str>,
         tag: Option<String>,
@@ -1199,18 +1186,13 @@ impl AntigravityManager {
 
         let best = self.pick_best_account(filter)?;
         if let Some(ref acc) = best {
-            self.switch_account(&acc.id, target, restart)?;
+            self.switch_account(&acc.id, restart)?;
         }
         Ok(best)
     }
 
     /// 异步安全切号：切号前自动检查并刷新空/即将过期的 access_token，确保导入账号与静置账号一键切号即用
-    pub async fn switch_account_with_refresh(
-        &self,
-        query: &str,
-        target: TargetHost,
-        restart: bool,
-    ) -> Result<Account> {
+    pub async fn switch_account_with_refresh(&self, query: &str, restart: bool) -> Result<Account> {
         let mut account = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found matching query: {}", query))?;
@@ -1220,7 +1202,7 @@ impl AntigravityManager {
 
         let mgr = self.clone();
         let acc_id = account.id.clone();
-        tokio::task::spawn_blocking(move || mgr.switch_account(&acc_id, target, restart))
+        tokio::task::spawn_blocking(move || mgr.switch_account(&acc_id, restart))
             .await
             .map_err(|e| anyhow!("Switch task join error: {}", e))?
     }
@@ -1228,7 +1210,6 @@ impl AntigravityManager {
     /// 异步智能选号并切号（统一遵循主窗口仪表盘选号策略 -> 设置自动切号策略，并优先避开当前正在使用的账号）
     pub async fn smart_switch_with_refresh(
         &self,
-        target: TargetHost,
         strategy: Option<&str>,
         prefer: Option<&str>,
         tag: Option<String>,
@@ -1264,13 +1245,7 @@ impl AntigravityManager {
 
         // 解析当前宿主已绑定账号，优先切换到“非当前账号”的顺位第一候选（与主窗口仪表盘一键换号逻辑完全一致）
         let hosts = Self::resolve_active_hosts_with_storage(&self.storage);
-        let current_key = match target {
-            TargetHost::App => hosts.app_account,
-            TargetHost::Ide => hosts.ide_account,
-            TargetHost::Plugin => hosts.plugin_account,
-            TargetHost::Agy => hosts.agy_account,
-            TargetHost::All => None,
-        };
+        let current_key = hosts.app_account;
 
         let best = if let Some(ref cur) = current_key {
             ranked
@@ -1283,9 +1258,7 @@ impl AntigravityManager {
         };
 
         if let Some(acc) = best {
-            let switched = self
-                .switch_account_with_refresh(&acc.id, target, restart)
-                .await?;
+            let switched = self.switch_account_with_refresh(&acc.id, restart).await?;
             return Ok(Some(switched));
         }
         Ok(None)
@@ -1444,9 +1417,10 @@ impl AntigravityManager {
             .to_string();
 
         let app_path = cfg.custom_paths.app.unwrap_or(default_app);
-        let ide_path = cfg.custom_paths.ide.unwrap_or(default_ide);
-        let plugin_path = cfg.custom_paths.plugin.unwrap_or(default_plugin);
-        let cli_path = cfg.custom_paths.cli.unwrap_or(default_cli);
+        // 精简分叉不再支持 IDE / ACP 插件 / CLI 的自定义路径覆盖，仅报告探测到的默认位置。
+        let ide_path = default_ide;
+        let plugin_path = default_plugin;
+        let cli_path = default_cli;
 
         let app_installed = !app_path.is_empty() && PathBuf::from(&app_path).exists();
         let ide_installed =

@@ -1,4 +1,3 @@
-use crate::types::TargetHost;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -10,10 +9,6 @@ fn default_poll_interval() -> u64 {
 
 fn default_true() -> bool {
     true
-}
-
-fn default_targets() -> Vec<TargetHost> {
-    vec![TargetHost::App, TargetHost::Ide]
 }
 
 fn default_exhaustion_threshold() -> f64 {
@@ -58,9 +53,6 @@ pub struct AutoSwitchConfig {
     /// 是否开启额度耗尽自动切号 (默认 false)
     #[serde(default)]
     pub enabled: bool,
-    /// 生效的指定目标应用列表 (如 ["app", "ide"])
-    #[serde(default = "default_targets")]
-    pub targets: Vec<TargetHost>,
     /// 额度耗尽触发切换的百分比阈值 (0.0 ~ 100.0, 默认 <= 5.0 即 5%；自动兼容 0~1 旧小数格式)
     #[serde(default = "default_exhaustion_threshold")]
     pub trigger_exhaustion_threshold: f64,
@@ -94,7 +86,6 @@ impl Default for AutoSwitchConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            targets: default_targets(),
             trigger_exhaustion_threshold: default_exhaustion_threshold(),
             trigger_on_rate_limit: true,
             strategy: default_strategy(),
@@ -105,16 +96,13 @@ impl Default for AutoSwitchConfig {
 }
 
 /// 自定义宿主路径配置 (允许用户覆写默认配置目录)
+///
+/// 精简分叉只支持 Antigravity 桌面客户端，因此仅保留 `app`；旧配置里的
+/// `ide` / `plugin` / `cli` 字段会被 serde 忽略。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CustomPathsConfig {
     #[serde(default)]
     pub app: Option<String>,
-    #[serde(default)]
-    pub ide: Option<String>,
-    #[serde(default)]
-    pub plugin: Option<String>,
-    #[serde(default)]
-    pub cli: Option<String>,
 }
 
 fn default_tray_click_action() -> String {

@@ -30,13 +30,8 @@ impl SwitchEngine {
 
     /// 解析指定应用在不同操作系统的配置存储根目录（优先尊重 Settings 自定义路径，自动兼容 Win/Linux/macOS 目录命名变体）
     pub fn resolve_app_user_storage_dir(app_folder: &str) -> Option<PathBuf> {
-        let is_ide = app_folder.contains("IDE");
         let cfg = crate::config::AppConfig::load();
-        let custom = if is_ide {
-            cfg.custom_paths.ide.as_deref()
-        } else {
-            cfg.custom_paths.app.as_deref()
-        };
+        let custom = cfg.custom_paths.app.as_deref();
         if let Some(custom_dir) = custom.map(str::trim).filter(|s| !s.is_empty()) {
             return Some(PathBuf::from(custom_dir));
         }
@@ -438,15 +433,10 @@ impl SwitchEngine {
     /// 收集指定宿主的标准与自定义 `app_storage.json` 候选路径（无 OS 进程表扫描，轻量极速）
     fn collect_standard_app_storage_paths(app_folder: &str) -> Vec<PathBuf> {
         let mut candidate_paths = Vec::new();
-        let is_ide = app_folder.contains("IDE");
 
         // 1) 用户在 Settings 中配置的自定义存储目录（如 .../User/globalStorage 或自定义 profile 根目录）
         let cfg = crate::config::AppConfig::load();
-        let custom = if is_ide {
-            cfg.custom_paths.ide.as_deref()
-        } else {
-            cfg.custom_paths.app.as_deref()
-        };
+        let custom = cfg.custom_paths.app.as_deref();
         if let Some(custom_dir) = custom.map(str::trim).filter(|s| !s.is_empty()) {
             let p = PathBuf::from(custom_dir);
             candidate_paths.push(p.join("app_storage.json"));

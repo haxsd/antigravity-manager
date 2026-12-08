@@ -1,5 +1,4 @@
 use am_core::config::AppConfig;
-use am_core::types::TargetHost;
 use am_core::AntigravityManager;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
@@ -756,9 +755,8 @@ pub fn init_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Some(mgr) = app_handle.try_state::<AntigravityManager>() {
-                        if let Ok(Some(acc)) = mgr
-                            .smart_switch_with_refresh(TargetHost::Ide, None, None, None, false)
-                            .await
+                        if let Ok(Some(acc)) =
+                            mgr.smart_switch_with_refresh(None, None, None, false).await
                         {
                             let lang = AppConfig::load().tray.language;
                             let t = tray_menu_texts(&lang);

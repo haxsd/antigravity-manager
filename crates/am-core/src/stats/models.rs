@@ -1,5 +1,4 @@
-use crate::types::TargetHost;
-use serde::{Deserialize, Serialize};
+﻿use serde::{Deserialize, Serialize};
 
 /// 单条请求与交互的原子账本实体 (The Atomic Request Record)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,7 +16,7 @@ pub struct RequestLedgerEntry {
     pub account_email: Option<String>,
 
     // --- 维度 2: 宿主应用 (Host Application) ---
-    pub host_target: TargetHost,
+    pub host_target: String,
 
     // --- 维度 3: 模型谱系 (Model Lineage) ---
     /// 用户界面选择的模型 (Requested Model, 如 "claude-3-7-sonnet")

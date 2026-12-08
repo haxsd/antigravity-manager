@@ -582,21 +582,6 @@ impl SwitchEngine {
     /// 读取 `agy` CLI 独立专属凭据文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`（严格隔离，不混读经典款共享文件）
     pub fn read_cli_exclusive_credential() -> Option<(Option<String>, Option<String>)> {
         let mut candidates = Vec::new();
-        let cfg = crate::config::AppConfig::load();
-        if let Some(custom) = cfg
-            .custom_paths
-            .cli
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let p = std::path::PathBuf::from(custom);
-            if p.is_file() {
-                candidates.push(p);
-            } else {
-                candidates.push(p.join("antigravity-oauth-token"));
-            }
-        }
         if let Some(home) = dirs::home_dir() {
             let cli_dir = home.join(".gemini").join("antigravity-cli");
             candidates.push(cli_dir.join("antigravity-oauth-token"));
@@ -648,21 +633,6 @@ impl SwitchEngine {
     /// 读取 ACP 插件专属凭据 `~/.gemini/antigravity-acp/acp_token.json`（跨平台支持系统 Keyring `gemini:antigravity-acp` 回退）
     pub fn read_acp_plugin_credential() -> Option<(Option<String>, Option<String>)> {
         let mut candidates = Vec::new();
-        let cfg = crate::config::AppConfig::load();
-        if let Some(custom) = cfg
-            .custom_paths
-            .plugin
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let p = std::path::PathBuf::from(custom);
-            if p.is_file() {
-                candidates.push(p);
-            } else {
-                candidates.push(p.join("acp_token.json"));
-            }
-        }
         if let Some(home) = dirs::home_dir() {
             candidates.push(home.join(".gemini/antigravity-acp/acp_token.json"));
             candidates.push(home.join(".antigravity/acp-daemon.json"));

@@ -512,8 +512,9 @@ mod tests {
         let addr = reserve_addr();
 
         match activate_existing_at(addr) {
-            Err(ActivateFailure::NotListening(reason))
-            | Err(ActivateFailure::Rejected(reason)) => assert!(!reason.is_empty()),
+            Err(ActivateFailure::NotListening(reason)) | Err(ActivateFailure::Rejected(reason)) => {
+                assert!(!reason.is_empty())
+            }
             Ok(()) => panic!("没有实例时不应拿到回执"),
         }
     }

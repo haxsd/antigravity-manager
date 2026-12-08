@@ -1,5 +1,4 @@
 use super::{is_antigravity_ide_str, SwitchEngine};
-use crate::types::TargetHost;
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -756,12 +755,10 @@ impl SwitchEngine {
             }
         }
 
-        let app_version = crate::version::get_antigravity_version(TargetHost::App)
+        let app_version = crate::version::get_antigravity_version()
             .ok()
             .map(|v| v.short_version);
-        let ide_version = crate::version::get_antigravity_version(TargetHost::Ide)
-            .ok()
-            .map(|v| v.short_version);
+        let ide_version: Option<String> = None;
 
         crate::types::ActiveHostStatus {
             app_account: None,

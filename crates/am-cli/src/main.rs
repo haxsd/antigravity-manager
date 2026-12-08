@@ -1,4 +1,3 @@
-use am_core::types::TargetHost;
 use am_core::{
     AccountSelectionFilter, AccountSortOrder, AntigravityManager, ModelPoolPreference,
     SwitchStrategy, DEFAULT_QUOTA_TTL_SECS,
@@ -668,7 +667,6 @@ async fn main() -> Result<()> {
             tag,
             restart,
         }) => {
-            let target_host: TargetHost = target.parse().map_err(|e| anyhow!("{}", e))?;
             handle_switch_command(
                 &manager,
                 account.as_deref().or(email.as_deref()),
@@ -676,7 +674,7 @@ async fn main() -> Result<()> {
                 &strategy,
                 &prefer,
                 tag.as_deref(),
-                target_host,
+                &target,
                 restart,
             )
             .await?;
@@ -1329,7 +1327,7 @@ async fn handle_switch_command(
     strategy_str: &str,
     prefer_str: &str,
     tag: Option<&str>,
-    target: TargetHost,
+    target: &str,
     restart: bool,
 ) -> Result<()> {
     let target_query = if auto || account_query.is_none() {
@@ -1339,7 +1337,7 @@ async fn handle_switch_command(
         println!(
             "{}",
             format!(
-                "🤖 Smart Account Selection: strategy='{}', prefer='{}', tag={:?} for target [{:?}]...",
+                "🤖 Smart Account Selection: strategy='{}', prefer='{}', tag={:?} for target [{}]...",
                 strategy_str,
                 prefer_str,
                 tag.unwrap_or("none"),
@@ -1380,18 +1378,18 @@ async fn handle_switch_command(
     println!(
         "{}",
         format!(
-            "⚡ Switching target [{:?}] to account '{}'...",
+            "⚡ Switching target [{}] to account '{}'...",
             target, target_query
         )
         .cyan()
     );
     let switched = manager
-        .switch_account_with_refresh(&target_query, target, restart)
+        .switch_account_with_refresh(&target_query, restart)
         .await?;
     println!(
         "{}",
         format!(
-            "✅ Successfully switched [{:?}] to {} ({})!",
+            "✅ Successfully switched [{}] to {} ({})!",
             target,
             switched.email,
             &switched.id[..8]

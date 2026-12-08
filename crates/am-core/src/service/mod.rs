@@ -4,7 +4,7 @@ use crate::quota::QuotaClient;
 use crate::storage::StorageManager;
 use crate::strategy::{AccountSelectionFilter, ModelPoolPreference, SwitchStrategy};
 use crate::switcher::SwitchEngine;
-use crate::types::{Account, TargetHost};
+use crate::types::Account;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -123,28 +123,13 @@ impl CoreDaemonService {
         .unwrap_or_else(|_| SwitchEngine::detect_active_hosts());
         let full_accounts = self.storage.list_full_accounts()?;
 
-        for target in &cfg.targets {
-            let is_running = match target {
-                TargetHost::App => active_hosts.app_running,
-                TargetHost::Ide => active_hosts.ide_running,
-                TargetHost::Plugin => active_hosts.plugin_running,
-                _ => true,
-            };
-
-            if !is_running {
-                continue;
+        'client: {
+            if !active_hosts.app_running {
+                break 'client;
             }
 
-            let current_acc = match target {
-                TargetHost::App => active_hosts.app_account.as_ref(),
-                TargetHost::Ide => active_hosts.ide_account.as_ref(),
-                TargetHost::Plugin => active_hosts.plugin_account.as_ref(),
-                TargetHost::Agy => active_hosts.agy_account.as_ref(),
-                TargetHost::All => None,
-            };
-
-            let Some(current_email) = current_acc else {
-                continue;
+            let Some(current_email) = active_hosts.app_account.as_ref() else {
+                break 'client;
             };
 
             // 查找当前使用的账号对象
@@ -152,7 +137,7 @@ impl CoreDaemonService {
                 .iter()
                 .find(|a| a.email.eq_ignore_ascii_case(current_email));
             let Some(current_account) = current else {
-                continue;
+                break 'client;
             };
 
             // 检查额度是否低于阈值 (统一 0.0 ~ 100.0 百分制)
@@ -177,8 +162,8 @@ impl CoreDaemonService {
 
             if is_exhausted {
                 info!(
-                    "Target {:?} active account {} quota exhausted (<= {:.1}%), selecting replacement...",
-                    target, current_email, threshold_pct
+                    "Client active account {} quota exhausted (<= {:.1}%), selecting replacement...",
+                    current_email, threshold_pct
                 );
 
                 let strategy_type: SwitchStrategy =
@@ -201,39 +186,23 @@ impl CoreDaemonService {
                 );
                 if let Some(mut next_account) = manager.pick_best_account(filter)? {
                     if next_account.id != current_account.id {
-                        info!(
-                            "Auto-switching target {:?} to {}",
-                            target, next_account.email
-                        );
+                        info!("Auto-switching client to {}", next_account.email);
                         let _ =
                             Self::ensure_valid_token(&mut next_account, &self.storage, &self.oauth)
                                 .await;
                         let acc_clone = next_account.clone();
-                        let target_copy = *target;
                         tokio::task::spawn_blocking(move || {
-                            SwitchEngine::switch(&acc_clone, target_copy, false)
+                            SwitchEngine::switch(&acc_clone, false)
                         })
                         .await
                         .map_err(|e| anyhow::anyhow!("Switch join error: {}", e))??;
                         SwitchEngine::invalidate_active_hosts_cache();
-                        let target_str = match target {
-                            TargetHost::App => "app",
-                            TargetHost::Ide => "ide",
-                            TargetHost::Plugin => "plugin",
-                            TargetHost::Agy => "agy",
-                            TargetHost::All => "all",
-                        };
-                        let _ = self
-                            .storage
-                            .set_active_account_id(target_str, &next_account.id);
+                        let _ = self.storage.set_active_account_id("app", &next_account.id);
 
                         if cfg.desktop_notification {
                             Self::send_desktop_notification(
                                 "Antigravity 自动切号",
-                                &format!(
-                                    "应用 {:?} 额度耗尽，已自动切至 {}",
-                                    target, next_account.email
-                                ),
+                                &format!("客户端额度耗尽，已自动切至 {}", next_account.email),
                             );
                         }
                     }

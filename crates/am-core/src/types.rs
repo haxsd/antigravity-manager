@@ -38,41 +38,6 @@ fn serialize_f64_as_i32<S: Serializer>(val: &f64, s: S) -> Result<S::Ok, S::Erro
     s.serialize_i32(val.round().clamp(0.0, 100.0) as i32)
 }
 
-/// 支持切换的宿主目标
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TargetHost {
-    /// 所有运行中的宿主
-    All,
-    /// Antigravity 原生桌面版 (Antigravity.app)
-    App,
-    /// Antigravity IDE 定制版 (Antigravity IDE.app)
-    Ide,
-    /// Antigravity IDE 插件版 (VSCode/Cursor ACP 插件)
-    Plugin,
-    /// Antigravity CLI 命令行工具 (agy)
-    #[serde(alias = "cli")]
-    Agy,
-}
-
-impl std::str::FromStr for TargetHost {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "all" => Ok(TargetHost::All),
-            "app" | "classic" | "desktop" => Ok(TargetHost::App),
-            "ide" => Ok(TargetHost::Ide),
-            "plugin" | "acp" | "ide-plugin" => Ok(TargetHost::Plugin),
-            "agy" | "cli" => Ok(TargetHost::Agy),
-            _ => Err(format!(
-                "Unknown target host: {}. Available: all, app, ide, plugin, agy",
-                s
-            )),
-        }
-    }
-}
-
 /// OAuth 令牌信息
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TokenInfo {

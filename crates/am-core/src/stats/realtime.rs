@@ -1,5 +1,4 @@
-use crate::storage::StorageManager;
-use crate::types::TargetHost;
+﻿use crate::storage::StorageManager;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -9,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub struct RealtimeRequestSnapshot {
     pub timestamp: String,
     pub step_index: u64,
-    pub host: TargetHost,
+    pub host: String,
     pub account_email: Option<String>,
     pub model: String,
     pub input_tokens: u64,
@@ -71,7 +70,7 @@ impl RealtimeMonitor {
                     return Ok(Some(RealtimeRequestSnapshot {
                         timestamp: ts_str,
                         step_index: last.step_index,
-                        host: super::session_host(path, TargetHost::App),
+                        host: "app".to_string(),
                         account_email: self.account_for(path),
                         model: last.requested_model.clone(),
                         input_tokens: last.input_tokens,
@@ -113,7 +112,7 @@ impl RealtimeMonitor {
                 .unwrap_or(&turn.time_str)
                 .to_owned(),
             step_index: turn.step_index,
-            host: super::session_host(path, TargetHost::App),
+            host: "app".to_string(),
             account_email: self.account_for(path),
             model: turn.model.clone(),
             input_tokens: turn.input_tokens,
@@ -125,14 +124,8 @@ impl RealtimeMonitor {
         }))
     }
 
-    fn account_for(&self, path: &Path) -> Option<String> {
+    fn account_for(&self, _path: &Path) -> Option<String> {
         let hosts = crate::AntigravityManager::resolve_active_hosts_with_storage(&self.storage);
-        match super::session_host(path, TargetHost::App) {
-            TargetHost::App => hosts.app_account,
-            TargetHost::Ide => hosts.ide_account,
-            TargetHost::Agy => hosts.agy_account,
-            TargetHost::Plugin => hosts.plugin_account,
-            TargetHost::All => None,
-        }
+        hosts.app_account
     }
 }

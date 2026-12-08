@@ -8,7 +8,7 @@ mod windows_autostart;
 use am_core::config::{AppConfig, UiStateConfig};
 use am_core::stats::{self, LocalUsageReport, MasterAnalyticsReport, UsageRange};
 use am_core::storage::backup::ImportReport;
-use am_core::types::{Account, ActiveHostStatus, QuotaSummary, TargetHost};
+use am_core::types::{Account, ActiveHostStatus, QuotaSummary};
 use am_core::{AntigravityManager, SystemInfo};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -81,16 +81,14 @@ async fn switch_account(
     app: tauri::AppHandle,
     state: tauri::State<'_, AntigravityManager>,
     account: String,
-    target: String,
     restart: Option<bool>,
 ) -> Result<Account, String> {
-    let host: TargetHost = target.parse().map_err(|e: String| e)?;
     let should_restart = restart.unwrap_or(false);
     let auto_no_tun =
         should_restart && AUTO_NO_TUN_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed);
 
     let switched = state
-        .switch_account_with_refresh(&account, host, should_restart && !auto_no_tun)
+        .switch_account_with_refresh(&account, should_restart && !auto_no_tun)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -109,10 +107,7 @@ async fn switch_account(
                 .map(|n| n.to_url()),
         };
         if let Some(url) = proxy_url {
-            let target_app = match host {
-                TargetHost::Ide => am_core::am_proxy::TargetApp::AntigravityIde,
-                _ => am_core::am_proxy::TargetApp::AntigravityApp,
-            };
+            let target_app = am_core::am_proxy::TargetApp::AntigravityApp;
             let _ = am_core::am_proxy::launch_with_proxy(target_app, &url, &[]);
         }
     }
@@ -125,14 +120,12 @@ async fn switch_account(
 async fn smart_pick_account(
     app: tauri::AppHandle,
     state: tauri::State<'_, AntigravityManager>,
-    target: String,
     strategy: Option<String>,
     prefer: Option<String>,
     tag: Option<String>,
 ) -> Result<Option<Account>, String> {
-    let host: TargetHost = target.parse().map_err(|e: String| e)?;
     let res = state
-        .smart_switch_with_refresh(host, strategy.as_deref(), prefer.as_deref(), tag, false)
+        .smart_switch_with_refresh(strategy.as_deref(), prefer.as_deref(), tag, false)
         .await
         .map_err(|e| e.to_string())?;
     if res.is_some() {
