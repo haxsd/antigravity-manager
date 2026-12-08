@@ -650,31 +650,12 @@ pub fn create_macos_wrapper_app(
 ) -> Result<PathBuf, ProxyError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let (app_name, source_bundle, orig_res_dir, icon_candidates): (&str, &str, &str, &[&str]) =
-        match target {
-            TargetApp::AntigravityApp => (
-                "Antigravity (No-TUN).app",
-                "/Applications/Antigravity.app",
-                "/Applications/Antigravity.app/Contents/Resources",
-                &["Antigravity.icns", "icon.icns", "app.icns", "electron.icns"],
-            ),
-            TargetApp::AntigravityIde => (
-                "Antigravity IDE (No-TUN).app",
-                "/Applications/Antigravity IDE.app",
-                "/Applications/Antigravity IDE.app/Contents/Resources",
-                &[
-                    "Antigravity IDE.icns",
-                    "icon.icns",
-                    "Code.icns",
-                    "electron.icns",
-                ],
-            ),
-            TargetApp::AgyCli => {
-                return Err(ProxyError::UnsupportedPlatform(
-                    "Wrapper .app is only for GUI apps".into(),
-                ))
-            }
-        };
+    let (app_name, source_bundle, orig_res_dir, icon_candidates): (&str, &str, &str, &[&str]) = (
+        "Antigravity (No-TUN).app",
+        "/Applications/Antigravity.app",
+        "/Applications/Antigravity.app/Contents/Resources",
+        &["Antigravity.icns", "icon.icns", "app.icns", "electron.icns"],
+    );
 
     let bundle_dir = dest_dir.join(app_name);
     let macos_dir = bundle_dir.join("Contents/MacOS");
@@ -717,11 +698,7 @@ pub fn create_macos_wrapper_app(
         }
     }
 
-    let bundle_id = match target {
-        TargetApp::AntigravityApp => "com.antigravity.manager.notun-app",
-        TargetApp::AntigravityIde => "com.antigravity.manager.notun-ide",
-        TargetApp::AgyCli => "com.antigravity.manager.notun-cli",
-    };
+    let bundle_id = "com.antigravity.manager.notun-app";
 
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -755,11 +732,7 @@ pub fn create_macos_wrapper_app(
 /// 移除 macOS 桌面上的外部 Wrapper `.app` 启动器
 #[cfg(target_os = "macos")]
 pub fn remove_macos_wrapper_app(target: TargetApp, dest_dir: &Path) -> Result<bool, ProxyError> {
-    let app_name = match target {
-        TargetApp::AntigravityApp => "Antigravity (No-TUN).app",
-        TargetApp::AntigravityIde => "Antigravity IDE (No-TUN).app",
-        TargetApp::AgyCli => return Ok(false),
-    };
+    let app_name = "Antigravity (No-TUN).app";
     let bundle_dir = dest_dir.join(app_name);
     if bundle_dir.exists() {
         std::fs::remove_dir_all(&bundle_dir)?;
@@ -777,16 +750,8 @@ fn resolve_desktop_dir() -> Result<PathBuf, ProxyError> {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_shortcut_names(target: TargetApp) -> Result<(&'static str, &'static str), ProxyError> {
-    match target {
-        TargetApp::AntigravityApp => Ok(("Antigravity (No-TUN).lnk", "antigravity-notun.vbs")),
-        TargetApp::AntigravityIde => {
-            Ok(("Antigravity IDE (No-TUN).lnk", "antigravity-ide-notun.vbs"))
-        }
-        TargetApp::AgyCli => Err(ProxyError::UnsupportedPlatform(
-            "Desktop shortcut is only for GUI apps".into(),
-        )),
-    }
+fn windows_shortcut_names(_target: TargetApp) -> Result<(&'static str, &'static str), ProxyError> {
+    Ok(("Antigravity (No-TUN).lnk", "antigravity-notun.vbs"))
 }
 
 #[cfg(target_os = "windows")]
@@ -801,14 +766,8 @@ fn windows_vbs_launcher_path(vbs_name: &str) -> Result<PathBuf, ProxyError> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_desktop_entry_name(target: TargetApp) -> Result<&'static str, ProxyError> {
-    match target {
-        TargetApp::AntigravityApp => Ok("Antigravity (No-TUN).desktop"),
-        TargetApp::AntigravityIde => Ok("Antigravity IDE (No-TUN).desktop"),
-        TargetApp::AgyCli => Err(ProxyError::UnsupportedPlatform(
-            "Desktop shortcut is only for GUI apps".into(),
-        )),
-    }
+fn linux_desktop_entry_name(_target: TargetApp) -> Result<&'static str, ProxyError> {
+    Ok("Antigravity (No-TUN).desktop")
 }
 
 /// 跨平台在桌面创建免 TUN 外部代理启动图标（macOS `.app` / Windows 无黑窗 `.lnk` / Linux `.desktop`）
@@ -1007,11 +966,7 @@ pub fn is_desktop_shortcut_installed(target: TargetApp) -> bool {
 
     #[cfg(target_os = "macos")]
     {
-        let app_name = match target {
-            TargetApp::AntigravityApp => "Antigravity (No-TUN).app",
-            TargetApp::AntigravityIde => "Antigravity IDE (No-TUN).app",
-            TargetApp::AgyCli => return false,
-        };
+        let app_name = "Antigravity (No-TUN).app";
         desktop.join(app_name).exists()
     }
 

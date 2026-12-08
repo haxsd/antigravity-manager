@@ -688,8 +688,6 @@ async fn proxy_launch_app(
     };
     let target_app = match target.as_str() {
         "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        "ide" => am_core::am_proxy::TargetApp::AntigravityIde,
-        "cli" | "agy" => am_core::am_proxy::TargetApp::AgyCli,
         other => return Err(format!("未知目标应用: {}", other)),
     };
     tokio::task::spawn_blocking(move || {
@@ -742,7 +740,6 @@ async fn proxy_create_macos_wrapper(
     };
     let target_app = match target.as_str() {
         "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        "ide" => am_core::am_proxy::TargetApp::AntigravityIde,
         other => return Err(format!("不支持的目标: {}", other)),
     };
     let path = tokio::task::spawn_blocking(move || {
@@ -770,9 +767,7 @@ async fn proxy_get_integrations() -> ProxyIntegrationsPayload {
     let app_wrapper = am_core::am_proxy::platform::is_desktop_shortcut_installed(
         am_core::am_proxy::TargetApp::AntigravityApp,
     );
-    let ide_wrapper = am_core::am_proxy::platform::is_desktop_shortcut_installed(
-        am_core::am_proxy::TargetApp::AntigravityIde,
-    );
+    let ide_wrapper = false;
 
     ProxyIntegrationsPayload {
         app_wrapper,
@@ -804,8 +799,14 @@ async fn proxy_runtime_status(
 ) -> std::collections::HashMap<String, am_core::am_proxy::AppRuntimeStatus> {
     tokio::task::spawn_blocking(|| {
         use am_core::am_proxy::{runtime_statuses, TargetApp};
-        let [app, ide] = runtime_statuses([TargetApp::AntigravityApp, TargetApp::AntigravityIde]);
-        std::collections::HashMap::from([("antigravity".to_owned(), app), ("ide".to_owned(), ide)])
+        let [app] = runtime_statuses([TargetApp::AntigravityApp]);
+        std::collections::HashMap::from([
+            ("antigravity".to_owned(), app),
+            (
+                "ide".to_owned(),
+                am_core::am_proxy::AppRuntimeStatus::default(),
+            ),
+        ])
     })
     .await
     .unwrap_or_default()
@@ -967,7 +968,6 @@ fn context_plugin_uninstall(target: String) -> Result<ContextPluginStatus, Strin
 async fn proxy_remove_macos_wrapper(target: String) -> Result<bool, String> {
     let target_app = match target.as_str() {
         "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        "ide" => am_core::am_proxy::TargetApp::AntigravityIde,
         other => return Err(format!("不支持的目标: {}", other)),
     };
     am_core::am_proxy::platform::remove_desktop_shortcut(target_app).map_err(|e| e.to_string())

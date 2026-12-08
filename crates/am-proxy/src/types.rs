@@ -100,20 +100,14 @@ impl ProxyNode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetApp {
-    /// Antigravity 经典桌面版 (/Applications/Antigravity.app)
+    /// Antigravity 桌面客户端 (/Applications/Antigravity.app)
     AntigravityApp,
-    /// Antigravity IDE (/Applications/Antigravity IDE.app)
-    AntigravityIde,
-    /// Antigravity CLI (agy)
-    AgyCli,
 }
 
 impl fmt::Display for TargetApp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TargetApp::AntigravityApp => write!(f, "Antigravity"),
-            TargetApp::AntigravityIde => write!(f, "Antigravity IDE"),
-            TargetApp::AgyCli => write!(f, "agy CLI"),
         }
     }
 }

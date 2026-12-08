@@ -201,27 +201,11 @@ fn update_ide_settings(proxy_url: Option<&str>, legacy_only: bool) -> Result<(),
 pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
     #[cfg(target_os = "macos")]
     {
-        let mut candidates: Vec<PathBuf> = match target {
-            TargetApp::AntigravityApp => vec![PathBuf::from(
-                "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
-            )],
-            TargetApp::AntigravityIde => vec![PathBuf::from(
-                "/Applications/Antigravity IDE.app/Contents/MacOS/Electron",
-            )],
-            TargetApp::AgyCli => Vec::new(),
-        };
+        let mut candidates: Vec<PathBuf> = vec![PathBuf::from(
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+        )];
         if let Some(home) = dirs::home_dir() {
-            match target {
-                TargetApp::AntigravityApp => candidates
-                    .push(home.join("Applications/Antigravity.app/Contents/MacOS/Antigravity")),
-                TargetApp::AntigravityIde => candidates
-                    .push(home.join("Applications/Antigravity IDE.app/Contents/MacOS/Electron")),
-                TargetApp::AgyCli => {
-                    candidates.push(home.join(".local/bin/agy"));
-                    candidates.push(PathBuf::from("/usr/local/bin/agy"));
-                    candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
-                }
-            }
+            candidates.push(home.join("Applications/Antigravity.app/Contents/MacOS/Antigravity"));
         }
         for p in candidates {
             if p.exists() {
@@ -241,36 +225,12 @@ pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
 
-        let mut candidates: Vec<PathBuf> = match target {
-            TargetApp::AntigravityApp => vec![
-                local_app.join(r"Programs\antigravity\Antigravity.exe"),
-                local_app.join(r"Programs\Antigravity\Antigravity.exe"),
-                prog_files.join(r"Antigravity\Antigravity.exe"),
-                prog_files_x86.join(r"Antigravity\Antigravity.exe"),
-            ],
-            TargetApp::AntigravityIde => vec![
-                local_app.join(r"Programs\Antigravity IDE\Antigravity IDE.exe"),
-                prog_files.join(r"Antigravity IDE\Antigravity IDE.exe"),
-                prog_files_x86.join(r"Antigravity IDE\Antigravity IDE.exe"),
-            ],
-            TargetApp::AgyCli => {
-                let mut list = vec![
-                    local_app.join(r"Programs\Antigravity\bin\agy.cmd"),
-                    local_app.join(r"Programs\antigravity\bin\agy.cmd"),
-                ];
-                if let Some(home) = dirs::home_dir() {
-                    list.push(home.join(r".local\bin\agy.cmd"));
-                    list.push(home.join(r".local\bin\agy.exe"));
-                }
-                if let Some(path_var) = std::env::var_os("PATH") {
-                    for dir in std::env::split_paths(&path_var) {
-                        list.push(dir.join("agy.cmd"));
-                        list.push(dir.join("agy.exe"));
-                    }
-                }
-                list
-            }
-        };
+        let mut candidates: Vec<PathBuf> = vec![
+            local_app.join(r"Programs\antigravity\Antigravity.exe"),
+            local_app.join(r"Programs\Antigravity\Antigravity.exe"),
+            prog_files.join(r"Antigravity\Antigravity.exe"),
+            prog_files_x86.join(r"Antigravity\Antigravity.exe"),
+        ];
         for p in candidates.drain(..) {
             if p.exists() {
                 return Ok(p);
@@ -278,16 +238,9 @@ pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
         }
 
         // 兜底：若用户自定义安装到非默认盘符（如 D:\...）且进程正在运行，直接从进程表反查真实 EXE 路径
-        if matches!(
-            target,
-            TargetApp::AntigravityApp | TargetApp::AntigravityIde
-        ) {
+        {
             use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-            let expected = match target {
-                TargetApp::AntigravityApp => "Antigravity.exe",
-                TargetApp::AntigravityIde => "Antigravity IDE.exe",
-                TargetApp::AgyCli => "",
-            };
+            let expected = "Antigravity.exe";
             let mut sys = System::new();
             sys.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
             let matched_pids: Vec<sysinfo::Pid> = sys
@@ -320,26 +273,11 @@ pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
 
     #[cfg(target_os = "linux")]
     {
-        let candidates: Vec<PathBuf> = match target {
-            TargetApp::AntigravityApp => vec![
-                PathBuf::from("/usr/bin/antigravity"),
-                PathBuf::from("/usr/local/bin/antigravity"),
-                PathBuf::from("/opt/Antigravity/antigravity"),
-            ],
-            TargetApp::AntigravityIde => vec![
-                PathBuf::from("/usr/bin/antigravity-ide"),
-                PathBuf::from("/usr/local/bin/antigravity-ide"),
-                PathBuf::from("/opt/Antigravity IDE/antigravity-ide"),
-            ],
-            TargetApp::AgyCli => {
-                let mut list = Vec::new();
-                if let Some(home) = dirs::home_dir() {
-                    list.push(home.join(".local/bin/agy"));
-                }
-                list.push(PathBuf::from("/usr/local/bin/agy"));
-                list
-            }
-        };
+        let candidates: Vec<PathBuf> = vec![
+            PathBuf::from("/usr/bin/antigravity"),
+            PathBuf::from("/usr/local/bin/antigravity"),
+            PathBuf::from("/opt/Antigravity/antigravity"),
+        ];
         for p in candidates {
             if p.exists() {
                 return Ok(p);
@@ -356,18 +294,8 @@ pub fn launch_with_proxy(
     extra_args: &[String],
 ) -> Result<u32, ProxyError> {
     let bin = resolve_target_binary(target)?;
-    if target == TargetApp::AntigravityIde {
-        if let Err(err) = update_ide_settings(None, true) {
-            tracing::warn!("Could not migrate legacy IDE proxy settings: {err}");
-        }
-    }
 
-    if matches!(
-        target,
-        TargetApp::AntigravityApp | TargetApp::AntigravityIde
-    ) {
-        graceful_terminate_root_host(target);
-    }
+    graceful_terminate_root_host(target);
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -400,7 +328,7 @@ pub fn launch_with_proxy(
 }
 
 /// 仅定位目标宿主的主进程根 PID 发送 SIGTERM 并等待优雅退出（绝不粗暴 pkill 子进程破坏 Webview）
-fn graceful_terminate_root_host(target: TargetApp) {
+fn graceful_terminate_root_host(_target: TargetApp) {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let snapshot = Command::new("ps")
@@ -427,17 +355,8 @@ fn graceful_terminate_root_host(target: TargetApp) {
             {
                 continue;
             }
-            let matched = match target {
-                TargetApp::AntigravityApp => {
-                    cmd.contains("Antigravity.app/Contents/MacOS/Antigravity")
-                        || cmd.ends_with("/antigravity")
-                }
-                TargetApp::AntigravityIde => {
-                    cmd.contains("Antigravity IDE.app/Contents/MacOS/Electron")
-                        || cmd.ends_with("/antigravity-ide")
-                }
-                TargetApp::AgyCli => false,
-            };
+            let matched = cmd.contains("Antigravity.app/Contents/MacOS/Antigravity")
+                || cmd.ends_with("/antigravity");
             if matched {
                 if let Ok(pid) = pid_str.trim().parse::<u32>() {
                     root_pids.push(pid);
@@ -473,11 +392,7 @@ fn graceful_terminate_root_host(target: TargetApp) {
 
     #[cfg(target_os = "windows")]
     {
-        let img = match target {
-            TargetApp::AntigravityApp => "Antigravity.exe",
-            TargetApp::AntigravityIde => "Antigravity IDE.exe",
-            TargetApp::AgyCli => return,
-        };
+        let img = "Antigravity.exe";
         let script = format!(
             "$procs = Get-Process -Name '{}' -ErrorAction SilentlyContinue; foreach ($p in $procs) {{ if ($p.MainWindowHandle -ne 0) {{ [void]$p.CloseMainWindow(); [void]$p.WaitForExit(2200) }} }}",
             img.trim_end_matches(".exe")
@@ -530,25 +445,13 @@ pub fn runtime_statuses<const N: usize>(targets: [TargetApp; N]) -> [AppRuntimeS
         sys.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
         sys
     };
-    targets.map(|target| {
+    targets.map(|_target| {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let needle = match target {
-                TargetApp::AntigravityApp => {
-                    if cfg!(target_os = "macos") {
-                        "Antigravity.app/Contents/MacOS/Antigravity"
-                    } else {
-                        "antigravity"
-                    }
-                }
-                TargetApp::AntigravityIde => {
-                    if cfg!(target_os = "macos") {
-                        "Antigravity IDE.app/Contents/MacOS/Electron"
-                    } else {
-                        "antigravity-ide"
-                    }
-                }
-                TargetApp::AgyCli => return AppRuntimeStatus::default(),
+            let needle = if cfg!(target_os = "macos") {
+                "Antigravity.app/Contents/MacOS/Antigravity"
+            } else {
+                "antigravity"
             };
 
             let Some(out) = snapshot.as_ref() else {
@@ -561,7 +464,7 @@ pub fn runtime_statuses<const N: usize>(targets: [TargetApp; N]) -> [AppRuntimeS
                 if trimmed.contains(needle) && !trimmed.contains("--type=") {
                     // Linux 下排除 antigravity-ide / antigravity-manager / am-gui 误匹配经典版 Antigravity
                     #[cfg(target_os = "linux")]
-                    if target == TargetApp::AntigravityApp {
+                    if _target == TargetApp::AntigravityApp {
                         let lower = trimmed.to_ascii_lowercase();
                         if lower.contains("antigravity-ide")
                             || lower.contains("antigravity ide")
@@ -638,11 +541,7 @@ pub fn runtime_statuses<const N: usize>(targets: [TargetApp; N]) -> [AppRuntimeS
         {
             use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
 
-            let target_names: &[&str] = match target {
-                TargetApp::AntigravityApp => &["Antigravity.exe", "Antigravity"],
-                TargetApp::AntigravityIde => &["Antigravity IDE.exe", "Antigravity IDE"],
-                TargetApp::AgyCli => return AppRuntimeStatus::default(),
-            };
+            let target_names: &[&str] = &["Antigravity.exe", "Antigravity"];
 
             // 第一阶段：使用 NtQuerySystemInformation 轻量获取全量进程名（零子进程、零控制台弹窗、零多余 OpenProcess）
             let matching_pids: Vec<sysinfo::Pid> = sys
