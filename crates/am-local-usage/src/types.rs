@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+﻿use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -11,8 +11,6 @@ pub struct UsageRoot {
 #[serde(rename_all = "snake_case")]
 pub enum UsageSource {
     Antigravity,
-    Agy,
-    GeminiCli,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

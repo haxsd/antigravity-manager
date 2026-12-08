@@ -1,4 +1,4 @@
-pub mod conv_db;
+﻿pub mod conv_db;
 pub mod transcript;
 
 pub fn map_physical_model(m_name: &str) -> String {
@@ -140,79 +140,72 @@ fn discover(
     });
 }
 
-pub(crate) fn read(root: &UsageRoot, budget: &mut ScanBudget) -> [ReadOutcome; 2] {
-    let mut outcomes = [
-        ReadOutcome::new(UsageSource::Antigravity),
-        ReadOutcome::new(UsageSource::Agy),
-    ];
+pub(crate) fn read(root: &UsageRoot, budget: &mut ScanBudget) -> ReadOutcome {
+    let mut out = ReadOutcome::new(UsageSource::Antigravity);
     let dir = match scan::ambient_root(&root.path) {
         Ok(dir) => dir,
-        Err(err) if !root.explicit && err.kind() == io::ErrorKind::NotFound => return outcomes,
+        Err(err) if !root.explicit && err.kind() == io::ErrorKind::NotFound => return out,
         Err(_) => {
-            outcomes.iter_mut().for_each(ReadOutcome::skip_file);
-            return outcomes;
+            out.skip_file();
+            return out;
         }
     };
-    for (out, hosts) in outcomes.iter_mut().zip([
-        &["antigravity", "antigravity-ide"][..],
-        &["antigravity-cli"][..],
-    ]) {
-        let mut sessions = BTreeMap::new();
-        for host in hosts {
-            discover(&dir, host, budget, out, &mut sessions);
+
+    let mut sessions = BTreeMap::new();
+    discover(&dir, "antigravity", budget, &mut out, &mut sessions);
+
+    for (id, session) in sessions {
+        if budget.turns == 0 || budget.bytes == 0 {
+            out.skip_file();
+            break;
         }
-        for (id, session) in sessions {
-            if budget.turns == 0 || budget.bytes == 0 {
-                out.skip_file();
-                break;
+        let mut recorded = Vec::new();
+        if let Some(db) = session.db {
+            let parsed = scan::subdir(&dir, db.path.parent().unwrap_or(Path::new("")))
+                .map_err(snapshot::SnapshotError::from)
+                .and_then(|dir| {
+                    conv_db::read_recorded(
+                        &snapshot::Source {
+                            dir,
+                            name: db.path.file_name().unwrap_or_default().to_owned(),
+                        },
+                        budget,
+                    )
+                });
+            match parsed {
+                Ok(parsed) => {
+                    out.skip_records(parsed.skipped_records);
+                    recorded = parsed.recorded;
+                }
+                Err(_) => out.skip_file(),
             }
-            let mut recorded = Vec::new();
-            if let Some(db) = session.db {
-                let parsed = scan::subdir(&dir, db.path.parent().unwrap_or(Path::new("")))
-                    .map_err(snapshot::SnapshotError::from)
+        }
+        if recorded.is_empty() {
+            if let Some(log) = session.transcript {
+                let parsed = scan::subdir(&dir, log.path.parent().unwrap_or(Path::new("")))
                     .and_then(|dir| {
-                        conv_db::read_recorded(
-                            &snapshot::Source {
-                                dir,
-                                name: db.path.file_name().unwrap_or_default().to_owned(),
-                            },
-                            budget,
-                        )
+                        transcript::read_recorded(&dir, "transcript.jsonl".as_ref(), budget)
                     });
                 match parsed {
                     Ok(parsed) => {
                         out.skip_records(parsed.skipped_records);
-                        recorded = parsed.recorded;
+                        if parsed.read_failed {
+                            out.skip_file();
+                        }
+                        recorded = parsed.turns;
                     }
                     Err(_) => out.skip_file(),
                 }
             }
-            if recorded.is_empty() {
-                if let Some(log) = session.transcript {
-                    let parsed = scan::subdir(&dir, log.path.parent().unwrap_or(Path::new("")))
-                        .and_then(|dir| {
-                            transcript::read_recorded(&dir, "transcript.jsonl".as_ref(), budget)
-                        });
-                    match parsed {
-                        Ok(parsed) => {
-                            out.skip_records(parsed.skipped_records);
-                            if parsed.read_failed {
-                                out.skip_file();
-                            }
-                            recorded = parsed.turns;
-                        }
-                        Err(_) => out.skip_file(),
-                    }
-                }
-            }
-            budget.turns -= recorded.len();
-            let session_key: std::sync::Arc<str> = id.into();
-            out.turns
-                .extend(recorded.into_iter().map(|record| UsageTurn {
-                    session_key: session_key.clone(),
-                    record,
-                }));
         }
+        budget.turns -= recorded.len();
+        let session_key: std::sync::Arc<str> = id.into();
+        out.turns
+            .extend(recorded.into_iter().map(|record| UsageTurn {
+                session_key: session_key.clone(),
+                record,
+            }));
     }
-    outcomes
+
+    out
 }

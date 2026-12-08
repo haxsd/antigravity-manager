@@ -1,6 +1,4 @@
-use crate::{
-    antigravity, gemini_cli, ReadOutcome, ScanBudget, TokenCounts, UsageRoot, UsageSource,
-};
+use crate::{antigravity, ReadOutcome, ScanBudget, TokenCounts, UsageRoot, UsageSource};
 use chrono::{DateTime, Offset, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -9,7 +7,6 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct UsageRoots {
     pub antigravity_home: Option<UsageRoot>,
-    pub gemini_home: Option<UsageRoot>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,23 +204,16 @@ pub fn collect<Tz: chrono::TimeZone>(
 ) -> Result<LocalUsageReport, InvalidRange> {
     range.validate()?;
     let mut budget = ScanBudget::default();
-    let [desktop, agy] = roots
+    let desktop = roots
         .antigravity_home
         .as_ref()
-        .map(|root| antigravity::read(root, &mut budget).map(Some))
-        .unwrap_or([None, None]);
-    let gemini = roots
-        .gemini_home
-        .as_ref()
-        .map(|root| gemini_cli::read(root, &mut budget));
+        .map(|root| antigravity::read(root, &mut budget));
     Ok(LocalUsageReport {
-        sources: [
-            (UsageSource::Antigravity, desktop),
-            (UsageSource::Agy, agy),
-            (UsageSource::GeminiCli, gemini),
-        ]
-        .into_iter()
-        .map(|(source, outcome)| summarize(source, outcome, range, timezone))
-        .collect(),
+        sources: vec![summarize(
+            UsageSource::Antigravity,
+            desktop,
+            range,
+            timezone,
+        )],
     })
 }

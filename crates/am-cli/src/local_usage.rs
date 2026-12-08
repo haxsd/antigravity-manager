@@ -110,9 +110,7 @@ pub fn run(view: &str, range: &str, date: Option<&str>, json: bool) -> Result<()
     println!("Recorded local usage (— = unknown; not billing or quota)");
     for source in report.sources {
         let name = match source.source {
-            UsageSource::Antigravity => "Antigravity desktop / IDE",
-            UsageSource::Agy => "Antigravity CLI (agy)",
-            UsageSource::GeminiCli => "Gemini CLI",
+            UsageSource::Antigravity => "Antigravity desktop",
         };
         let status = match source.status {
             SourceStatus::Unconfigured => "not configured",

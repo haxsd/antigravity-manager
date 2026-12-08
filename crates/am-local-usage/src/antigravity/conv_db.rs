@@ -1290,7 +1290,6 @@ mod tests {
                     path: home,
                     explicit: true,
                 }),
-                gemini_home: None,
             },
             UsageRange::default(),
             &chrono::Utc,
@@ -1381,29 +1380,22 @@ mod tests {
             path: dir.path().canonicalize().unwrap(),
             explicit: true,
         };
-        for (host, output) in [("antigravity-ide", 7), ("antigravity-cli", 17)] {
-            let logs = root
-                .path
-                .join(format!(".gemini/{host}/brain/same/.system_generated/logs"));
-            std::fs::create_dir_all(&logs).unwrap();
-            std::fs::write(logs.join("transcript.jsonl"), format!(r#"{{"type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","input_tokens":12,"cache_read_tokens":0,"output_tokens":{output},"thinking":"estimated"}}"#)).unwrap();
-        }
-        let db = root
+        let logs = root
             .path
-            .join(".gemini/antigravity-ide/conversations/same.db");
+            .join(".gemini/antigravity/brain/same/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), r#"{"type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","input_tokens":12,"cache_read_tokens":0,"output_tokens":7,"thinking":"estimated"}"#).unwrap();
+        let db = root.path.join(".gemini/antigravity/conversations/same.db");
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         populate_conversation(&Connection::open(&db).unwrap(), 1417);
-        let [desktop, cli] = super::super::read(&root, &mut ScanBudget::default());
+        let desktop = super::super::read(&root, &mut ScanBudget::default());
         assert!(!desktop.partial);
         assert_eq!(desktop.turns.len(), 2); // planner response and checkpoint, not transcript
         assert_eq!(desktop.turns[0].record.tokens.output, Some(1040));
         assert_eq!(desktop.turns[0].record.tokens.thoughts, Some(178));
-        assert_eq!(cli.turns.len(), 1);
-        assert_eq!(cli.turns[0].record.tokens.output, Some(17));
-        assert_eq!(cli.turns[0].record.tokens.thoughts, None);
 
         std::fs::write(&db, b"not SQLite").unwrap();
-        let [desktop, _] = super::super::read(&root, &mut ScanBudget::default());
+        let desktop = super::super::read(&root, &mut ScanBudget::default());
         assert!(desktop.partial);
         assert_eq!(desktop.turns.len(), 1);
         assert_eq!(desktop.turns[0].record.tokens.output, Some(7));
@@ -1412,7 +1404,7 @@ mod tests {
         conn.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, error_details BLOB);").unwrap();
         drop(conn);
         std::fs::copy(empty, db).unwrap();
-        let [desktop, _] = super::super::read(&root, &mut ScanBudget::default());
+        let desktop = super::super::read(&root, &mut ScanBudget::default());
         assert!(!desktop.partial);
         assert_eq!(desktop.turns.len(), 1);
         assert_eq!(desktop.turns[0].record.tokens.output, Some(7));

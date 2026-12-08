@@ -23,17 +23,9 @@ pub fn get_local_recorded_usage(range: UsageRange) -> Result<LocalUsageReport, I
         path,
         explicit: false,
     });
-    let gemini_home = env::var_os("GEMINI_CLI_HOME")
-        .filter(|path| !path.is_empty())
-        .map(|path| UsageRoot {
-            path: path.into(),
-            explicit: true,
-        })
-        .or_else(|| home.clone());
     collect(
         &UsageRoots {
             antigravity_home: home,
-            gemini_home,
         },
         range,
         &Local,

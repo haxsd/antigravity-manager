@@ -1,7 +1,6 @@
-//! Read-only telemetry from local client histories. Callers choose the roots.
+﻿//! Read-only telemetry from local client histories. Callers choose the roots.
 
 pub mod antigravity;
-mod gemini_cli;
 mod report;
 mod scan;
 mod types;
