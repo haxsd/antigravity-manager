@@ -699,30 +699,6 @@ async fn proxy_launch_app(
 }
 
 #[tauri::command]
-async fn proxy_install_shell_hook(
-    state: tauri::State<'_, ProxyState>,
-    enable: bool,
-    proxy_url: Option<String>,
-) -> Result<String, String> {
-    if !enable {
-        am_core::am_proxy::uninstall_shell_hook().map_err(|e| e.to_string())?;
-        return Ok("已移除终端 agy 代理 Hook".into());
-    }
-    let resolved_url = match proxy_url.filter(|s| !s.trim().is_empty()) {
-        Some(u) => u,
-        None => {
-            let guard = state.0.lock().await;
-            guard
-                .as_ref()
-                .map(|r| r.local_http_url())
-                .ok_or_else(|| "请先选择一个本机代理出口".to_string())?
-        }
-    };
-    let path = am_core::am_proxy::install_shell_hook(&resolved_url).map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
-}
-
-#[tauri::command]
 async fn proxy_create_macos_wrapper(
     state: tauri::State<'_, ProxyState>,
     target: String,
@@ -754,26 +730,17 @@ async fn proxy_create_macos_wrapper(
 #[derive(serde::Serialize)]
 struct ProxyIntegrationsPayload {
     app_wrapper: bool,
-    ide_wrapper: bool,
-    shell_hook: bool,
-    ide_settings_proxy: Option<String>,
     auto_no_tun_on_switch: bool,
 }
 
 #[tauri::command]
 async fn proxy_get_integrations() -> ProxyIntegrationsPayload {
-    let shell_hook = am_core::am_proxy::platform::is_shell_hook_installed();
-    let ide_settings_proxy = am_core::am_proxy::get_ide_settings_proxy();
     let app_wrapper = am_core::am_proxy::platform::is_desktop_shortcut_installed(
         am_core::am_proxy::TargetApp::AntigravityApp,
     );
-    let ide_wrapper = false;
 
     ProxyIntegrationsPayload {
         app_wrapper,
-        ide_wrapper,
-        shell_hook,
-        ide_settings_proxy,
         auto_no_tun_on_switch: AUTO_NO_TUN_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed),
     }
 }
@@ -790,23 +757,12 @@ async fn proxy_set_auto_no_tun(enabled: bool, proxy_url: Option<String>) {
 }
 
 #[tauri::command]
-async fn proxy_sync_ide_settings(proxy_url: Option<String>) -> Result<(), String> {
-    am_core::am_proxy::sync_ide_proxy_settings(proxy_url.as_deref()).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 async fn proxy_runtime_status(
 ) -> std::collections::HashMap<String, am_core::am_proxy::AppRuntimeStatus> {
     tokio::task::spawn_blocking(|| {
         use am_core::am_proxy::{runtime_statuses, TargetApp};
         let [app] = runtime_statuses([TargetApp::AntigravityApp]);
-        std::collections::HashMap::from([
-            ("antigravity".to_owned(), app),
-            (
-                "ide".to_owned(),
-                am_core::am_proxy::AppRuntimeStatus::default(),
-            ),
-        ])
+        std::collections::HashMap::from([("antigravity".to_owned(), app)])
     })
     .await
     .unwrap_or_default()
@@ -1002,11 +958,9 @@ pub fn run() {
             proxy_start_or_switch,
             proxy_stop,
             proxy_launch_app,
-            proxy_install_shell_hook,
             proxy_create_macos_wrapper,
             proxy_remove_macos_wrapper,
             proxy_get_integrations,
-            proxy_sync_ide_settings,
         ])
         .build(tauri::generate_context!())
         .expect("error while building antigravity manager application");
