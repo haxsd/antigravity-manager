@@ -213,21 +213,15 @@ impl SwitchEngine {
         Ok(())
     }
 
-    /// 写入本地文件凭据回退：
-    /// - `sync_agy_cli = false`（切换 App / IDE）：仅写入 `jetski-standalone-oauth-token`，严禁触碰 CLI 专属凭据与 Gemini CLI 凭据
-    /// - `sync_agy_cli = true`（切换 CLI）：同步写入 `antigravity-cli/antigravity-oauth-token`、`oauth_creds.json`、`google_accounts.json`、`antigravity/active_account.json`
-    pub fn write_to_file_credentials(
-        account: &crate::types::Account,
-        sync_agy_cli: bool,
-    ) -> Result<()> {
+    /// 写入本地文件凭据回退：仅写入 `jetski-standalone-oauth-token`
+    pub fn write_to_file_credentials(account: &crate::types::Account) -> Result<()> {
         let home = dirs::home_dir().context("No home dir")?;
-        Self::write_to_file_credentials_in_dir(&home.join(".gemini"), account, sync_agy_cli)
+        Self::write_to_file_credentials_in_dir(&home.join(".gemini"), account)
     }
 
     pub(super) fn write_to_file_credentials_in_dir(
         gemini_dir: &std::path::Path,
         account: &crate::types::Account,
-        sync_agy_cli: bool,
     ) -> Result<()> {
         if !gemini_dir.exists() {
             let _ = fs::create_dir_all(gemini_dir);
@@ -259,77 +253,15 @@ impl SwitchEngine {
             "id_token_email": account.email,
             "id_token": account.token.id_token
         });
-        // 仅在切换 App / IDE (sync_agy_cli = false) 时写入；切换 CLI 时严禁覆写，避免影响桌面端账号。
-        if !sync_agy_cli {
-            let standalone_token_path = gemini_dir.join("jetski-standalone-oauth-token");
-            let _ = crate::storage::atomic_write_secure(
-                &standalone_token_path,
-                &serde_json::to_string_pretty(&jetski_payload)?,
-            );
-        }
-
-        // 2. [FIX #3728] 以下文件全部归属 CLI 体系（agy CLI + Gemini CLI），仅在显式切换 CLI 时写入，
-        // 严禁切 App / IDE 时顺手覆写破坏多端账号隔离。
-        if sync_agy_cli {
-            // 2.1 Antigravity CLI (agy) 专属目录 ~/.gemini/antigravity-cli/antigravity-oauth-token
-            let agy_cli_dir = gemini_dir.join("antigravity-cli");
-            if !agy_cli_dir.exists() {
-                let _ = fs::create_dir_all(&agy_cli_dir);
-            }
-            let agy_token_path = agy_cli_dir.join("antigravity-oauth-token");
-            let _ = crate::storage::atomic_write_secure(
-                &agy_token_path,
-                &serde_json::to_string_pretty(&jetski_payload)?,
-            );
-
-            // 2.2 Gemini CLI 凭据 ~/.gemini/oauth_creds.json
-            let oauth_creds = serde_json::json!({
-                "access_token": account.token.access_token,
-                "refresh_token": account.token.refresh_token,
-                "token_type": "Bearer",
-                "expiry_date": expiry_secs * 1000,
-                "id_token": account.token.id_token,
-                "scope": "https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile"
-            });
-            let oauth_creds_path = gemini_dir.join("oauth_creds.json");
-            let _ = crate::storage::atomic_write_secure(
-                &oauth_creds_path,
-                &serde_json::to_string_pretty(&oauth_creds)?,
-            );
-
-            // 2.3 Gemini CLI 当前活跃账号 ~/.gemini/google_accounts.json
-            let google_accounts = serde_json::json!({
-                "active": account.email,
-                "old": []
-            });
-            let google_accounts_path = gemini_dir.join("google_accounts.json");
-            let _ = crate::storage::atomic_write_secure(
-                &google_accounts_path,
-                &serde_json::to_string_pretty(&google_accounts)?,
-            );
-
-            // 2.4 active_account.json（含明文双 Token，严格走 0600 原子写入）
-            let agy_dir = gemini_dir.join("antigravity");
-            if !agy_dir.exists() {
-                let _ = fs::create_dir_all(&agy_dir);
-            }
-            let active_payload = serde_json::json!({
-                "id": account.id,
-                "email": account.email,
-                "access_token": account.token.access_token,
-                "refresh_token": account.token.refresh_token,
-                "project_id": account.token.project_id,
-                "updated_at": chrono::Utc::now().timestamp()
-            });
-            let _ = crate::storage::atomic_write_secure(
-                &agy_dir.join("active_account.json"),
-                &serde_json::to_string_pretty(&active_payload)?,
-            );
-        }
+        // 经典版与 IDE 语言服务独立降级回退
+        let standalone_token_path = gemini_dir.join("jetski-standalone-oauth-token");
+        let _ = crate::storage::atomic_write_secure(
+            &standalone_token_path,
+            &serde_json::to_string_pretty(&jetski_payload)?,
+        );
 
         Ok(())
     }
-
     /// 热切号文件凭据落盘保障（Fixes #4026 对齐主分支）
     ///
     /// 在热切号路径终止 language_server 子进程之前调用，确认
@@ -348,7 +280,7 @@ impl SwitchEngine {
 
         if !verified {
             tracing::warn!("[Desktop] Hot switch: jetski-standalone-oauth-token not yet flushed; retrying write before kill.");
-            let _ = Self::write_to_file_credentials(account, false);
+            let _ = Self::write_to_file_credentials(account);
             std::thread::sleep(Duration::from_millis(100));
         } else {
             tracing::info!(
@@ -570,83 +502,5 @@ impl SwitchEngine {
             }
         }
         None
-    }
-
-    /// 检测本机是否安装/使用过 Antigravity CLI (`~/.gemini/antigravity-cli`)
-    pub fn has_antigravity_cli_dir() -> bool {
-        dirs::home_dir()
-            .map(|h| h.join(".gemini").join("antigravity-cli").is_dir())
-            .unwrap_or(false)
-    }
-
-    /// 读取 `agy` CLI 独立专属凭据文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`（严格隔离，不混读经典款共享文件）
-    pub fn read_cli_exclusive_credential() -> Option<(Option<String>, Option<String>)> {
-        let mut candidates = Vec::new();
-        if let Some(home) = dirs::home_dir() {
-            let cli_dir = home.join(".gemini").join("antigravity-cli");
-            candidates.push(cli_dir.join("antigravity-oauth-token"));
-            candidates.push(cli_dir.join("antigravity-oauth-token.antigravity.bak"));
-            candidates.push(cli_dir.join("antigravity-oauth-token.bak"));
-        }
-        for path in &candidates {
-            if path.exists() {
-                if let Ok(content) = fs::read_to_string(path) {
-                    if let Some(parsed) = Self::parse_credential_payload(&content) {
-                        return Some(parsed);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// 读取 Gemini/Antigravity CLI 回退文件凭据（`~/.gemini/oauth_creds.json` 与 `~/.gemini/google_accounts.json`）
-    pub fn read_gemini_cli_fallback_credential() -> Option<(Option<String>, Option<String>)> {
-        let home = dirs::home_dir()?;
-        let gemini_dir = home.join(".gemini");
-        let oauth_creds = gemini_dir.join("oauth_creds.json");
-        if oauth_creds.exists() {
-            if let Ok(content) = fs::read_to_string(&oauth_creds) {
-                if let Some(parsed) = Self::parse_credential_payload(&content) {
-                    return Some(parsed);
-                }
-            }
-        }
-        let google_accounts = gemini_dir.join("google_accounts.json");
-        if google_accounts.exists() {
-            if let Ok(content) = fs::read_to_string(&google_accounts) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(active) = val
-                        .get("active")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty() && s.contains('@'))
-                    {
-                        return Some((None, Some(active.to_string())));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// 读取 ACP 插件专属凭据 `~/.gemini/antigravity-acp/acp_token.json`（跨平台支持系统 Keyring `gemini:antigravity-acp` 回退）
-    pub fn read_acp_plugin_credential() -> Option<(Option<String>, Option<String>)> {
-        let mut candidates = Vec::new();
-        if let Some(home) = dirs::home_dir() {
-            candidates.push(home.join(".gemini/antigravity-acp/acp_token.json"));
-            candidates.push(home.join(".antigravity/acp-daemon.json"));
-        }
-        for path in &candidates {
-            if path.exists() {
-                if let Ok(content) = fs::read_to_string(path) {
-                    if let Some(parsed) = Self::parse_credential_payload(&content) {
-                        return Some(parsed);
-                    }
-                }
-            }
-        }
-
-        Self::read_keyring_entry("gemini", "antigravity-acp")
     }
 }

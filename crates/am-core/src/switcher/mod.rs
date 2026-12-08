@@ -393,13 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn file_credentials_strictly_isolate_cli_from_desktop_switches() {
+    fn file_credentials_write_only_standalone_token() {
         let tmp_dir =
             std::env::temp_dir().join(format!("am-core-cli-iso-{}", uuid::Uuid::new_v4()));
         let acc = make_test_account("desktop@example.com", Some("proj-1"), false);
 
-        // 1. 切 App / IDE (sync_agy_cli = false) 仅写入 jetski-standalone-oauth-token，严禁触碰任何 CLI 凭据文件
-        SwitchEngine::write_to_file_credentials_in_dir(&tmp_dir, &acc, false)
+        // 只写 jetski-standalone-oauth-token，不产生任何 CLI 体系凭据文件
+        SwitchEngine::write_to_file_credentials_in_dir(&tmp_dir, &acc)
             .expect("write desktop credentials");
         assert!(tmp_dir.join("jetski-standalone-oauth-token").exists());
         assert!(!tmp_dir.join("oauth_creds.json").exists());
@@ -408,16 +408,6 @@ mod tests {
             .join("antigravity-cli/antigravity-oauth-token")
             .exists());
         assert!(!tmp_dir.join("antigravity/active_account.json").exists());
-
-        // 2. 切 CLI (sync_agy_cli = true) 完整写入 CLI 专属文件凭据
-        SwitchEngine::write_to_file_credentials_in_dir(&tmp_dir, &acc, true)
-            .expect("write cli credentials");
-        assert!(tmp_dir
-            .join("antigravity-cli/antigravity-oauth-token")
-            .exists());
-        assert!(tmp_dir.join("oauth_creds.json").exists());
-        assert!(tmp_dir.join("google_accounts.json").exists());
-        assert!(tmp_dir.join("antigravity/active_account.json").exists());
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

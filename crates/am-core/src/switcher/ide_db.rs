@@ -701,7 +701,7 @@ impl SwitchEngine {
         }
 
         Self::write_to_system_keyring(account)?;
-        Self::write_to_file_credentials(account, false)?;
+        Self::write_to_file_credentials(account)?;
         Ok(())
     }
 }

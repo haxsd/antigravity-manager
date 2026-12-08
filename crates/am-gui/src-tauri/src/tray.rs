@@ -572,11 +572,8 @@ fn mini_bounds(
 struct TrayMenuTexts {
     open_main: &'static str,
     toggle_mini: &'static str,
-    smart_ide: &'static str,
     refresh_all: &'static str,
     quit: &'static str,
-    switched_title: &'static str,
-    switched_prefix: &'static str,
 }
 
 fn tray_menu_texts(lang: &str) -> TrayMenuTexts {
@@ -584,110 +581,74 @@ fn tray_menu_texts(lang: &str) -> TrayMenuTexts {
         "zh" | "zh-CN" => TrayMenuTexts {
             open_main: "打开主工作台",
             toggle_mini: "打开悬浮小窗",
-            smart_ide: "⚡ IDE 智能一键换号",
             refresh_all: "🔄 刷新全量账号配额",
             quit: "退出 Antigravity Manager",
-            switched_title: "Antigravity IDE 已换号",
-            switched_prefix: "已智能切换至",
         },
         "zh-TW" => TrayMenuTexts {
             open_main: "開啟主工作台",
             toggle_mini: "開啟懸浮小窗",
-            smart_ide: "⚡ IDE 智慧一鍵換號",
             refresh_all: "🔄 重新整理全量帳號配額",
             quit: "結束 Antigravity Manager",
-            switched_title: "Antigravity IDE 已換號",
-            switched_prefix: "已智慧切換至",
         },
         "ja" => TrayMenuTexts {
             open_main: "メイン画面を開く",
             toggle_mini: "ミニウィンドウを表示",
-            smart_ide: "⚡ IDE スマート切替",
             refresh_all: "🔄 全アカウントのクォータを更新",
             quit: "Antigravity Manager を終了",
-            switched_title: "Antigravity IDE アカウント切替",
-            switched_prefix: "切り替え完了:",
         },
         "ko" => TrayMenuTexts {
             open_main: "메인 스튜디오 열기",
             toggle_mini: "미니 팝오버 열기",
-            smart_ide: "⚡ IDE 스마트 계정 전환",
             refresh_all: "🔄 전체 할당량 새로고침",
             quit: "Antigravity Manager 종료",
-            switched_title: "Antigravity IDE 계정 전환됨",
-            switched_prefix: "전환 완료:",
         },
         "ru" => TrayMenuTexts {
             open_main: "Открыть главное окно",
             toggle_mini: "Открыть мини-окно",
-            smart_ide: "⚡ Умная смена аккаунта IDE",
             refresh_all: "🔄 Обновить все квоты",
             quit: "Выйти из Antigravity Manager",
-            switched_title: "Аккаунт Antigravity IDE изменен",
-            switched_prefix: "Переключено на",
         },
         "es" => TrayMenuTexts {
             open_main: "Abrir ventana principal",
             toggle_mini: "Abrir ventana flotante",
-            smart_ide: "⚡ Cambio inteligente IDE",
             refresh_all: "🔄 Actualizar todas las cuotas",
             quit: "Salir de Antigravity Manager",
-            switched_title: "Cuenta de Antigravity IDE cambiada",
-            switched_prefix: "Cambiado a",
         },
         "pt" => TrayMenuTexts {
             open_main: "Abrir janela principal",
             toggle_mini: "Abrir janela flutuante",
-            smart_ide: "⚡ Troca inteligente IDE",
             refresh_all: "🔄 Atualizar todas as cotas",
             quit: "Sair do Antigravity Manager",
-            switched_title: "Conta do Antigravity IDE alterada",
-            switched_prefix: "Alternado para",
         },
         "tr" => TrayMenuTexts {
             open_main: "Ana Pencereyi Aç",
             toggle_mini: "Mini Pencereyi Aç",
-            smart_ide: "⚡ IDE Akıllı Hesap Değiştir",
             refresh_all: "🔄 Tüm Kotaları Yenile",
             quit: "Antigravity Manager'dan Çık",
-            switched_title: "Antigravity IDE Hesabı Değiştirildi",
-            switched_prefix: "Geçiş yapıldı:",
         },
         "vi" => TrayMenuTexts {
             open_main: "Mở cửa sổ chính",
             toggle_mini: "Mở cửa sổ nổi",
-            smart_ide: "⚡ Chuyển tài khoản IDE thông minh",
             refresh_all: "🔄 Làm mới toàn bộ hạn mức",
             quit: "Thoát Antigravity Manager",
-            switched_title: "Đã chuyển tài khoản Antigravity IDE",
-            switched_prefix: "Đã chuyển sang",
         },
         "ar" => TrayMenuTexts {
             open_main: "فتح النافذة الرئيسية",
             toggle_mini: "فتح النافذة المصغرة",
-            smart_ide: "⚡ تبديل ذكي لحساب IDE",
             refresh_all: "🔄 تحديث جميع الحصص",
             quit: "إنهاء Antigravity Manager",
-            switched_title: "تم تبديل حساب Antigravity IDE",
-            switched_prefix: "تم التبديل إلى",
         },
         "my" => TrayMenuTexts {
             open_main: "Buka Tetingkap Utama",
             toggle_mini: "Buka Tetingkap Mini",
-            smart_ide: "⚡ Tukar Pintar IDE",
             refresh_all: "🔄 Segar Semula Semua Kuota",
             quit: "Keluar Antigravity Manager",
-            switched_title: "Akaun Antigravity IDE Ditukar",
-            switched_prefix: "Ditukar kepada",
         },
         _ => TrayMenuTexts {
             open_main: "Open Main Studio",
             toggle_mini: "Open Mini Popover",
-            smart_ide: "⚡ Smart Switch IDE Account",
             refresh_all: "🔄 Refresh All Quotas",
             quit: "Quit Antigravity Manager",
-            switched_title: "Antigravity IDE Switched",
-            switched_prefix: "Switched to",
         },
     }
 }
@@ -697,22 +658,13 @@ fn build_tray_menu(app: &tauri::AppHandle, lang: &str) -> tauri::Result<Menu<tau
     let open_main = MenuItem::with_id(app, "open_main", t.open_main, true, None::<&str>)?;
     let toggle_mini = MenuItem::with_id(app, "toggle_mini", t.toggle_mini, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let smart_ide = MenuItem::with_id(app, "smart_ide", t.smart_ide, true, None::<&str>)?;
     let refresh_all = MenuItem::with_id(app, "refresh_all", t.refresh_all, true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", t.quit, true, None::<&str>)?;
 
     Menu::with_items(
         app,
-        &[
-            &open_main,
-            &toggle_mini,
-            &sep1,
-            &smart_ide,
-            &refresh_all,
-            &sep2,
-            &quit,
-        ],
+        &[&open_main, &toggle_mini, &sep1, &refresh_all, &sep2, &quit],
     )
 }
 
@@ -749,24 +701,6 @@ pub fn init_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                         .tray_by_id(TRAY_ID)
                         .and_then(|tray| tray.rect().ok().flatten());
                     toggle_mini_popover(app, rect);
-                });
-            }
-            "smart_ide" => {
-                let app_handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Some(mgr) = app_handle.try_state::<AntigravityManager>() {
-                        if let Ok(Some(acc)) =
-                            mgr.smart_switch_with_refresh(None, None, None, false).await
-                        {
-                            let lang = AppConfig::load().tray.language;
-                            let t = tray_menu_texts(&lang);
-                            am_core::CoreDaemonService::send_desktop_notification(
-                                t.switched_title,
-                                &format!("{} {}", t.switched_prefix, acc.email),
-                            );
-                            let _ = app_handle.emit("tray://accounts-changed", ());
-                        }
-                    }
                 });
             }
             "refresh_all" => {

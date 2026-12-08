@@ -909,13 +909,8 @@ impl AntigravityManager {
         let candidates: Vec<Option<String>> = tokio::task::spawn_blocking(|| {
             vec![
                 switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity"),
-                switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity IDE"),
                 switcher::SwitchEngine::read_system_keyring_credential().and_then(|(rt, _)| rt),
                 switcher::SwitchEngine::read_jetski_standalone_credential().and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_cli_exclusive_credential().and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_gemini_cli_fallback_credential()
-                    .and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_acp_plugin_credential().and_then(|(rt, _)| rt),
             ]
         })
         .await
