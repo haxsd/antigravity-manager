@@ -22,7 +22,7 @@ enum StatsSource {
 #[command(author = "Antigravity Team")]
 #[command(version)]
 #[command(
-    about = "🚀 Lightweight Google AI Account Manager for Antigravity (App, IDE, Plugin, CLI)",
+    about = "🚀 Lightweight Google AI Account Manager for Antigravity (Desktop Client)",
     long_about = None
 )]
 struct Cli {
@@ -65,10 +65,6 @@ enum Commands {
         /// Alias for positional ACCOUNT when specifying by email/ID
         #[arg(long = "email", conflicts_with = "account")]
         email: Option<String>,
-
-        /// Target host (MANDATORY): ide, app, cli, plugin, or all
-        #[arg(short = 't', long = "target")]
-        target: String,
 
         /// Automatically pick the optimal account based on strategy
         #[arg(short, long)]
@@ -287,15 +283,6 @@ enum Commands {
         json: bool,
     },
 
-    /// 📟 Render compact ANSI statusline for Antigravity CLI (`agy` statusLine hook)
-    Statusline,
-
-    /// 🧩 Manage Antigravity CLI statusline plugin (install, uninstall, status)
-    Plugin {
-        #[command(subcommand)]
-        action: PluginAction,
-    },
-
     /// 🧰 Local project toolbox: inspect files and manage explicit backups
     Toolbox {
         #[command(subcommand)]
@@ -328,20 +315,6 @@ enum ToolboxAction {
 }
 
 #[derive(Subcommand)]
-enum PluginAction {
-    /// Install `agy` CLI statusline hook into ~/.gemini/antigravity-cli/settings.json
-    Install {
-        /// Optional explicit path to `am` binary
-        #[arg(long)]
-        bin: Option<String>,
-    },
-    /// Uninstall `agy` CLI statusline hook (restoring previous backup if any)
-    Uninstall,
-    /// Show `agy` CLI statusline installation status
-    Status,
-}
-
-#[derive(Subcommand)]
 enum ProxyAction {
     /// Detect local system & VPN proxy ports with latency
     Detect,
@@ -354,21 +327,9 @@ enum ProxyAction {
         #[arg(short, long)]
         upstream: Option<String>,
     },
-    /// Launch Antigravity App / IDE / agy CLI with No-TUN proxy injection
+    /// Launch the Antigravity desktop client with No-TUN proxy injection
     Launch {
-        /// Target app: app, ide, or cli
-        #[arg(short, long, default_value = "ide")]
-        target: String,
         /// Proxy URL to inject (default: http://127.0.0.1:17890)
-        #[arg(short, long)]
-        proxy: Option<String>,
-    },
-    /// Install or remove shell hook for agy CLI
-    Hook {
-        /// Remove existing shell hook
-        #[arg(long)]
-        remove: bool,
-        /// Proxy URL for shell hook (default: http://127.0.0.1:17890)
         #[arg(short, long)]
         proxy: Option<String>,
     },
@@ -644,23 +605,10 @@ async fn main() -> Result<()> {
                 "  • App:         installed={} live={} ({})",
                 info.app_installed, info.app_live, info.app_path
             );
-            println!(
-                "  • IDE:         installed={} live={} ({})",
-                info.ide_installed, info.ide_live, info.ide_path
-            );
-            println!(
-                "  • Plugin:      installed={} live={} ({})",
-                info.plugin_installed, info.plugin_live, info.plugin_path
-            );
-            println!(
-                "  • CLI (agy):   installed={} live={} ({})",
-                info.cli_installed, info.cli_live, info.cli_path
-            );
         }
         Some(Commands::Switch {
             account,
             email,
-            target,
             auto,
             strategy,
             prefer,
@@ -674,7 +622,6 @@ async fn main() -> Result<()> {
                 &strategy,
                 &prefer,
                 tag.as_deref(),
-                &target,
                 restart,
             )
             .await?;
@@ -722,47 +669,6 @@ async fn main() -> Result<()> {
         Some(Commands::Proxy { action }) => {
             handle_proxy(action).await?;
         }
-        Some(Commands::Statusline) => {
-            use std::io::{IsTerminal, Read};
-            let mut input = String::new();
-            if !std::io::stdin().is_terminal() {
-                let _ = std::io::stdin().read_to_string(&mut input);
-            }
-            print!("{}", am_core::cli_statusline::render_statusline(&input));
-        }
-        Some(Commands::Plugin { action }) => match action {
-            PluginAction::Install { bin } => {
-                let path = am_core::cli_statusline::install_cli_statusline(bin.as_deref())?;
-                println!(
-                    "{} Installed agy CLI statusline hook in {}",
-                    "✓".green().bold(),
-                    path.display()
-                );
-            }
-            PluginAction::Uninstall => {
-                let removed = am_core::cli_statusline::uninstall_cli_statusline()?;
-                if removed {
-                    println!("{} Uninstalled agy CLI statusline hook", "✓".green().bold());
-                } else {
-                    println!("{} agy CLI statusline hook was not installed", "ℹ".cyan());
-                }
-            }
-            PluginAction::Status => {
-                let installed = am_core::cli_statusline::is_cli_statusline_installed();
-                let path = am_core::cli_statusline::agy_settings_path()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "~/.gemini/antigravity-cli/settings.json".into());
-                println!(
-                    "agy CLI statusline: {} ({})",
-                    if installed {
-                        "installed".green().bold()
-                    } else {
-                        "not installed".yellow()
-                    },
-                    path
-                );
-            }
-        },
         Some(Commands::SessionContext { session, json }) => {
             let report = am_core::context_monitor::analyze_session(session.as_deref());
             if json {
@@ -828,18 +734,10 @@ async fn handle_proxy(action: ProxyAction) -> Result<()> {
             let _ = tokio::signal::ctrl_c().await;
             relay.shutdown();
         }
-        ProxyAction::Launch { target, proxy } => {
+        ProxyAction::Launch { proxy } => {
             let proxy_url = proxy
                 .unwrap_or_else(|| format!("http://127.0.0.1:{}", am_proxy::DEFAULT_RELAY_PORT));
-            let target_app = match target.as_str() {
-                "app" => am_proxy::TargetApp::AntigravityApp,
-                other => {
-                    return Err(anyhow!(
-                        "Unknown target: {} (only the Antigravity desktop client is supported)",
-                        other
-                    ))
-                }
-            };
+            let target_app = am_proxy::TargetApp::AntigravityApp;
             let pid = am_proxy::launch_with_proxy(target_app, &proxy_url, &[])?;
             println!(
                 "🚀 Launched {} with No-TUN proxy {} (PID: {})",
@@ -847,18 +745,6 @@ async fn handle_proxy(action: ProxyAction) -> Result<()> {
                 proxy_url,
                 pid
             );
-        }
-        ProxyAction::Hook { remove, proxy } => {
-            if remove {
-                am_proxy::uninstall_shell_hook()?;
-                println!("✅ Removed agy CLI shell hook.");
-            } else {
-                let proxy_url = proxy.unwrap_or_else(|| {
-                    format!("http://127.0.0.1:{}", am_proxy::DEFAULT_RELAY_PORT)
-                });
-                let rc = am_proxy::install_shell_hook(&proxy_url)?;
-                println!("✅ Installed agy CLI shell hook in {}", rc.display());
-            }
         }
     }
     Ok(())
@@ -1266,47 +1152,11 @@ fn handle_current(manager: &AntigravityManager) -> Result<()> {
         (false, None) => "⚪ No".to_string(),
     };
 
-    let ide_status = match (&hosts.ide_running, &hosts.ide_version) {
-        (true, Some(v)) => format!("🟢 Yes (v{})", v),
-        (true, None) => "🟢 Yes".to_string(),
-        (false, Some(v)) => format!("⚪ No (v{})", v),
-        (false, None) => "⚪ No".to_string(),
-    };
-
     table.add_row(Row::from(vec![
-        Cell::new("Antigravity App (Classic)"),
+        Cell::new("Antigravity Desktop"),
         fmt_account(&hosts.app_account),
         Cell::new(app_status),
-        Cell::new("Official Desktop App (Target: app)"),
-    ]));
-
-    table.add_row(Row::from(vec![
-        Cell::new("Antigravity IDE"),
-        fmt_account(&hosts.ide_account),
-        Cell::new(ide_status),
-        Cell::new("VSCode-based IDE (Target: ide)"),
-    ]));
-
-    table.add_row(Row::from(vec![
-        Cell::new("Antigravity Plugin (ACP)"),
-        fmt_account(&hosts.plugin_account),
-        Cell::new(if hosts.plugin_running {
-            "🟢 Yes"
-        } else {
-            "⚪ No"
-        }),
-        Cell::new("IDE Plugin Daemon (Target: plugin)"),
-    ]));
-
-    table.add_row(Row::from(vec![
-        Cell::new("Antigravity CLI (agy)"),
-        fmt_account(&hosts.agy_account),
-        Cell::new(if hosts.agy_running {
-            "🟢 Yes"
-        } else {
-            "🟢 Ready"
-        }),
-        Cell::new("Standalone Terminal CLI (Target: cli / agy)"),
+        Cell::new("Antigravity desktop client"),
     ]));
 
     println!("{table}");
@@ -1320,7 +1170,6 @@ async fn handle_switch_command(
     strategy_str: &str,
     prefer_str: &str,
     tag: Option<&str>,
-    target: &str,
     restart: bool,
 ) -> Result<()> {
     let target_query = if auto || account_query.is_none() {
@@ -1330,11 +1179,10 @@ async fn handle_switch_command(
         println!(
             "{}",
             format!(
-                "🤖 Smart Account Selection: strategy='{}', prefer='{}', tag={:?} for target [{}]...",
+                "🤖 Smart Account Selection: strategy='{}', prefer='{}', tag={:?}...",
                 strategy_str,
                 prefer_str,
-                tag.unwrap_or("none"),
-                target
+                tag.unwrap_or("none")
             )
             .cyan()
         );
@@ -1370,11 +1218,7 @@ async fn handle_switch_command(
 
     println!(
         "{}",
-        format!(
-            "⚡ Switching target [{}] to account '{}'...",
-            target, target_query
-        )
-        .cyan()
+        format!("⚡ Switching to account '{}'...", target_query).cyan()
     );
     let switched = manager
         .switch_account_with_refresh(&target_query, restart)
@@ -1382,8 +1226,7 @@ async fn handle_switch_command(
     println!(
         "{}",
         format!(
-            "✅ Successfully switched [{}] to {} ({})!",
-            target,
+            "✅ Successfully switched to {} ({})!",
             switched.email,
             &switched.id[..8]
         )
