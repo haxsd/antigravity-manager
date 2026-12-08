@@ -1,9 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  AppWindow,
-  Code2,
-  Puzzle,
-  Terminal,
   Sparkles,
   RefreshCw,
   CheckCircle2,
@@ -24,7 +20,6 @@ import {
   readStoredDashboardHost,
   readStoredDashboardPickStrategy,
   readStoredDashboardPoolPreference,
-  saveDashboardHost,
   saveDashboardPickStrategy,
   saveDashboardPoolPreference,
   hydrateUiStateFromConfig,
@@ -92,12 +87,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
   const [recommendStrategy, setRecommendStrategy] = useState<PoolPreference>(
     () => initialStoredPoolRef.current ?? 'balanced'
   );
-
-  const handleSelectHost = useCallback((host: HostTarget) => {
-    touchedRef.current.host = true;
-    setSelectedHost(host);
-    saveDashboardHost(host);
-  }, []);
 
   const handleSelectPickStrategy = useCallback((strategy: PickStrategy) => {
     touchedRef.current.strategy = true;
@@ -301,9 +290,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         };
 
         const appAcc = resolveHostAcc(hosts?.app_account);
-        const ideAcc = resolveHostAcc(hosts?.ide_account);
-        const pluginAcc = resolveHostAcc(hosts?.plugin_account);
-        const cliAcc = resolveHostAcc(hosts?.agy_account);
 
         const mapHostAcc = (acc?: BackendAccount): HostAccountItem => {
           if (!acc) {
@@ -336,9 +322,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
         setHostAccounts({
           app: mapHostAcc(appAcc),
-          ide: mapHostAcc(ideAcc),
-          plugin: mapHostAcc(pluginAcc),
-          cli: mapHostAcc(cliAcc),
         });
 
         // 聚合宏观配额池（与账号管理页 / Mini 悬浮窗 / am-core 口径统一：忽略 proxy_disabled）
@@ -721,37 +704,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
               </div>
             </div>
 
-            {/* 4 宿主目标选择器 (纯粹宿主形态切换，免运行状态检测干扰) */}
-            <div className="grid grid-cols-4 gap-1.5 p-1 bg-white/[0.05] border border-white/[0.06] rounded-xl mb-3">
-              {[
-                { id: 'app' as HostTarget, label: 'Antigravity', sub: tUi(lang, 'settings_desktop_desc'), icon: AppWindow },
-                { id: 'ide' as HostTarget, label: 'Antigravity IDE', sub: 'IDE', icon: Code2 },
-                { id: 'plugin' as HostTarget, label: 'Antigravity ACP', sub: 'Plugin', icon: Puzzle },
-                { id: 'cli' as HostTarget, label: 'Antigravity CLI', sub: 'CLI', icon: Terminal },
-              ].map((host) => {
-                const Icon = host.icon;
-                const isSelected = selectedHost === host.id;
-                return (
-                  <button
-                    key={host.id}
-                    onClick={() => handleSelectHost(host.id)}
-                    className={`py-1.5 px-2 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-white text-gray-950 shadow-xs font-bold'
-                        : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      <span className="text-[11px] font-semibold truncate">{host.label}</span>
-                    </div>
-                    <span className={`text-[8.5px] truncate ${isSelected ? 'text-gray-500 font-medium' : 'text-zinc-500'}`}>
-                      {host.sub}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
 
             {/* 当前绑定账号 + Electrys 发光粒子能量电池槽 */}
             <div className="p-3 rounded-xl border border-white/10 bg-white/[0.04] flex items-center justify-between gap-3">

@@ -1,15 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+﻿import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
   RefreshCw,
   Rocket,
   Terminal,
   AppWindow,
-  Code2,
   CheckCircle2,
   RotateCcw,
   Plus,
-  Puzzle,
   Layers,
   Globe,
   Sparkles,
@@ -23,7 +21,7 @@ interface ToolboxProps {
   lang: string;
 }
 
-type ToolboxSection = 'all' | 'proxy' | 'plugins' | 'operations';
+type ToolboxSection = 'all' | 'proxy' | 'operations';
 
 const OPERATION_EXAMPLES: ReadonlyArray<{
   key: string;
@@ -37,8 +35,6 @@ const OPERATION_EXAMPLES: ReadonlyArray<{
   { key: 'import', i18nKey: 'toolbox_operation_import', command: 'am import --overwrite' },
   { key: 'device', i18nKey: 'toolbox_operation_device', command: 'am device-reset' },
   { key: 'restart', i18nKey: 'toolbox_operation_restart', command: 'am switch --restart' },
-  { key: 'hook', i18nKey: 'toolbox_operation_hook', command: 'am proxy hook --remove' },
-  { key: 'plugin', i18nKey: 'toolbox_operation_plugin', command: 'am plugin uninstall' },
   { key: 'update', i18nKey: 'toolbox_operation_update', command: 'am update --install' },
 ];
 
@@ -127,8 +123,6 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
     ProxyIntegrations & { auto_no_tun_on_switch?: boolean }
   >({
     app_wrapper: false,
-    ide_wrapper: false,
-    shell_hook: false,
     auto_no_tun_on_switch: false,
   });
   const [customUrl, setCustomUrl] = useState('');
@@ -136,15 +130,6 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
   const [runtimeStatus, setRuntimeStatus] = useState<
     Record<string, { running: boolean; proxy_active: boolean; proxy_url?: string | null }>
   >({});
-  const [pluginStatus, setPluginStatus] = useState<{
-    ide_installed: boolean;
-    mcp_installed: boolean;
-    cli_installed: boolean;
-  }>({
-    ide_installed: false,
-    mcp_installed: false,
-    cli_installed: false,
-  });
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -155,18 +140,16 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
   const refreshAll = useCallback(async () => {
     setDetecting(true);
     try {
-      const [detected, integ, rtSt, plSt] = await Promise.all([
+      const [detected, integ, rtSt] = await Promise.all([
         api.proxyDetectNodes(),
         api.proxyGetIntegrations(),
         api.proxyRuntimeStatus(),
-        api.contextPluginStatus(),
       ]);
       const custom = loadCustomNodes();
       const merged = mergeProxyNodes(detected, custom);
       setNodes(merged);
       setIntegrations(integ);
       setRuntimeStatus(rtSt);
-      setPluginStatus(plSt);
       setSelectedNode((prev) => {
         if (prev && merged.some((n) => isSameProxyNode(n, prev))) {
           return prev;
@@ -225,19 +208,9 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
 
   const activeProxyUrl = selectedNode ? formatProxyUrl(selectedNode) : undefined;
 
-  const installedPluginsCount =
-    Number(pluginStatus.mcp_installed) +
-    Number(pluginStatus.ide_installed) +
-    Number(pluginStatus.cli_installed);
+  const configuredHostsCount = Number(integrations.app_wrapper);
 
-  const configuredHostsCount =
-    Number(integrations.app_wrapper) +
-    Number(Boolean(integrations.ide_wrapper || integrations.ide_settings_proxy)) +
-    Number(integrations.shell_hook);
-
-  const runningClientsCount =
-    Number(Boolean(runtimeStatus.antigravity?.running)) +
-    Number(Boolean(runtimeStatus.ide?.running));
+  const runningClientsCount = Number(Boolean(runtimeStatus.antigravity?.running));
 
   const handleApplyCustomUrl = () => {
     const raw = customUrl.trim();
@@ -275,13 +248,13 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
     }
   };
 
-  const handleLaunch = async (target: 'app' | 'ide') => {
+  const handleLaunch = async () => {
     if (!activeProxyUrl) {
       showToast(tUi(lang, 'toolbox_toast_select_proxy_first'));
       return;
     }
     try {
-      const pid = await api.proxyLaunchApp(target, activeProxyUrl);
+      const pid = await api.proxyLaunchApp('app', activeProxyUrl);
       const integ = await api.proxyGetIntegrations();
       setIntegrations(integ);
       window.setTimeout(() => {
@@ -289,7 +262,7 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
       }, 1000);
       showToast(
         tUi(lang, 'toolbox_toast_launched', {
-          target: target === 'ide' ? 'Antigravity IDE' : 'Antigravity',
+          target: 'Antigravity',
           pid,
         })
       );
@@ -298,39 +271,20 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
     }
   };
 
-  const handleToggleWrapper = async (target: 'app' | 'ide', currentlyInstalled: boolean) => {
-    const targetName = target === 'ide' ? 'Antigravity IDE' : 'Antigravity';
+  const handleToggleWrapper = async (currentlyInstalled: boolean) => {
+    const targetName = 'Antigravity';
     try {
       if (currentlyInstalled) {
-        await api.proxyRemoveMacosWrapper(target);
+        await api.proxyRemoveMacosWrapper('app');
         showToast(tUi(lang, 'toolbox_toast_shortcut_removed', { target: targetName }));
       } else {
         if (!activeProxyUrl) {
           showToast(tUi(lang, 'toolbox_toast_select_proxy_first'));
           return;
         }
-        await api.proxyCreateMacosWrapper(target, activeProxyUrl);
+        await api.proxyCreateMacosWrapper('app', activeProxyUrl);
         showToast(tUi(lang, 'toolbox_toast_shortcut_created', { target: targetName }));
       }
-      const integ = await api.proxyGetIntegrations();
-      setIntegrations(integ);
-    } catch (e) {
-      showToast(String(e));
-    }
-  };
-
-  const handleToggleShellHook = async (enable: boolean) => {
-    try {
-      if (enable && !activeProxyUrl) {
-        showToast(tUi(lang, 'toolbox_toast_select_proxy_first'));
-        return;
-      }
-      await api.proxyInstallShellHook(enable, activeProxyUrl);
-      showToast(
-        enable
-          ? tUi(lang, 'toolbox_toast_hook_enabled')
-          : tUi(lang, 'toolbox_toast_hook_disabled')
-      );
       const integ = await api.proxyGetIntegrations();
       setIntegrations(integ);
     } catch (e) {
@@ -341,7 +295,6 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
   const sectionTabs: { id: ToolboxSection; label: string; icon: React.FC<{ className?: string }> }[] = [
     { id: 'all', label: tUi(lang, 'toolbox_tab_all'), icon: Layers },
     { id: 'proxy', label: tUi(lang, 'toolbox_tab_proxy'), icon: ShieldCheck },
-    { id: 'plugins', label: tUi(lang, 'toolbox_tab_plugins'), icon: Puzzle },
     { id: 'operations', label: tUi(lang, 'toolbox_operations'), icon: Terminal },
   ];
 
@@ -458,28 +411,6 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
           </span>
         </div>
 
-        {/* KPI 3: 上下文监控插件 */}
-        <div className="p-3 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] shadow-xs flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-zinc-400 font-medium">
-            <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-violet-400/90" />
-              {tUi(lang, 'toolbox_kpi_plugins')}
-            </span>
-            <Puzzle className="w-3.5 h-3.5 text-slate-400/80 dark:text-zinc-500" />
-          </div>
-          <div className="my-1 flex items-center gap-2">
-            <span className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
-              {installedPluginsCount}
-              <span className="text-xs text-slate-400 dark:text-zinc-400 font-normal"> / 3</span>
-            </span>
-            <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400">
-              {tUi(lang, 'toolbox_plugins_badge')}
-            </span>
-          </div>
-          <span className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
-            {tUi(lang, 'toolbox_kpi_plugins_sub')}
-          </span>
-        </div>
 
         {/* KPI 4: 增强接入模式 */}
         <div className="p-3 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] shadow-xs flex flex-col justify-between">
@@ -646,14 +577,14 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
-                    onClick={() => handleLaunch('app')}
+                    onClick={() => handleLaunch()}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer shadow-2xs"
                   >
                     <Rocket className="w-3 h-3" />
                     <span>{tUi(lang, 'toolbox_btn_launch')}</span>
                   </button>
                   <button
-                    onClick={() => handleToggleWrapper('app', integrations.app_wrapper)}
+                    onClick={() => handleToggleWrapper(integrations.app_wrapper)}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                       integrations.app_wrapper
                         ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
@@ -670,369 +601,10 @@ export const Toolbox: React.FC<ToolboxProps> = ({ lang }) => {
                 </div>
               </div>
 
-              {/* 行 2：Antigravity IDE */}
-              <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Code2 className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11.5px] font-semibold text-gray-900 dark:text-zinc-100">
-                        Antigravity IDE
-                      </span>
-                      {runtimeStatus.ide?.running && (
-                        <span
-                          title={runtimeStatus.ide.proxy_url ?? undefined}
-                          className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium ${
-                            runtimeStatus.ide.proxy_active
-                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {runtimeStatus.ide.proxy_active
-                            ? tUi(lang, 'toolbox_status_running_proxy')
-                            : tUi(lang, 'toolbox_status_running_direct')}
-                        </span>
-                      )}
-                      {integrations.ide_settings_proxy && (
-                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                          {tUi(lang, 'toolbox_status_ide_settings_active')}
-                        </span>
-                      )}
-                      {integrations.ide_wrapper && (
-                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          {tUi(lang, 'toolbox_status_shortcut_ready')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate">
-                      {tUi(lang, 'toolbox_client_ide_desc')}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={() => handleLaunch('ide')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer shadow-2xs"
-                  >
-                    <Rocket className="w-3 h-3" />
-                    <span>{tUi(lang, 'toolbox_btn_launch')}</span>
-                  </button>
-                  {integrations.ide_settings_proxy && (
-                    <button
-                      onClick={async () => {
-                        try {
-                          await api.proxySyncIdeSettings(null);
-                          const integ = await api.proxyGetIntegrations();
-                          setIntegrations(integ);
-                          showToast(tUi(lang, 'toolbox_toast_ide_restored'));
-                        } catch (e) {
-                          showToast(String(e));
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{tUi(lang, 'toolbox_btn_restore_default')}</span>
-                    </button>
-                  )}
-                  <button
-                    onClick={() => handleToggleWrapper('ide', integrations.ide_wrapper)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                      integrations.ide_wrapper
-                        ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                        : 'bg-white dark:bg-white/[0.07] hover:bg-slate-100 dark:hover:bg-white/[0.12] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-zinc-200'
-                    }`}
-                  >
-                    {integrations.ide_wrapper && <RotateCcw className="w-3 h-3" />}
-                    <span>
-                      {integrations.ide_wrapper
-                        ? tUi(lang, 'toolbox_btn_remove_shortcut')
-                        : tUi(lang, 'toolbox_btn_create_shortcut')}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 行 3：agy CLI */}
-              <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Terminal className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11.5px] font-semibold text-gray-900 dark:text-zinc-100">
-                        agy CLI
-                      </span>
-                      {integrations.shell_hook && (
-                        <span className="px-1.5 py-0.5 rounded text-[9.5px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          {tUi(lang, 'toolbox_status_hook_active')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate">
-                      {tUi(lang, 'toolbox_client_cli_desc')}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {integrations.shell_hook ? (
-                    <button
-                      onClick={() => handleToggleShellHook(false)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{tUi(lang, 'toolbox_btn_restore_default')}</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => handleToggleShellHook(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-white/[0.07] hover:bg-slate-100 dark:hover:bg-white/[0.12] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-zinc-200 transition-colors cursor-pointer"
-                    >
-                      <span>{tUi(lang, 'toolbox_btn_enable_hook')}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
             </div>
           </section>
         )}
 
-        {/* 右侧 5 列：上下文监控插件（原生零侵入 · 三端矩阵） */}
-        {(activeSection === 'all' || activeSection === 'plugins') && (
-          <section
-            className={`${
-              activeSection === 'all' ? 'lg:col-span-5' : ''
-            } bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-xs flex flex-col gap-3`}
-          >
-            {/* 卡片头 */}
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-gray-100 dark:border-white/[0.06]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-                  <Puzzle className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xs font-bold text-gray-900 dark:text-zinc-100">
-                      {tUi(lang, 'toolbox_plugins_title')}
-                    </h2>
-                    <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                      {tUi(lang, 'toolbox_plugins_badge')}
-                    </span>
-                  </div>
-                  <p className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
-                    {tUi(lang, 'toolbox_plugins_desc')}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 三宿主监控插件列表 */}
-            <div className="flex flex-col gap-2">
-              {/* 插件 1: Antigravity (Sidecar UI) */}
-              <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <AppWindow className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11.5px] font-semibold text-gray-900 dark:text-zinc-100">
-                        {tUi(lang, 'toolbox_plugin_sidecar_title')}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium ${
-                          pluginStatus.mcp_installed
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-slate-200/70 dark:bg-white/[0.06] text-slate-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {pluginStatus.mcp_installed
-                          ? tUi(lang, 'toolbox_plugin_installed')
-                          : tUi(lang, 'toolbox_plugin_not_installed')}
-                      </span>
-                    </div>
-                    <p
-                      title={tUi(lang, 'toolbox_plugin_sidecar_desc')}
-                      className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate mt-0.5"
-                    >
-                      {tUi(lang, 'toolbox_plugin_sidecar_desc')}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={async () => {
-                    try {
-                      const st = pluginStatus.mcp_installed
-                        ? await api.contextPluginUninstall('mcp')
-                        : await api.contextPluginInstall('mcp');
-                      setPluginStatus(st);
-                      showToast(
-                        st.mcp_installed
-                          ? tUi(lang, 'toolbox_toast_mcp_installed')
-                          : tUi(lang, 'toolbox_toast_mcp_uninstalled')
-                      );
-                    } catch (e) {
-                      showToast(String(e));
-                    }
-                  }}
-                  className={`min-w-[68px] text-center px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors shrink-0 cursor-pointer ${
-                    pluginStatus.mcp_installed
-                      ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
-                  }`}
-                >
-                  {pluginStatus.mcp_installed
-                    ? tUi(lang, 'toolbox_btn_uninstall')
-                    : tUi(lang, 'toolbox_btn_install')}
-                </button>
-              </div>
-
-              {/* 插件 2: Antigravity IDE */}
-              <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Code2 className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11.5px] font-semibold text-gray-900 dark:text-zinc-100">
-                        {tUi(lang, 'toolbox_plugin_ide_title')}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium ${
-                          pluginStatus.ide_installed
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-slate-200/70 dark:bg-white/[0.06] text-slate-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {pluginStatus.ide_installed
-                          ? tUi(lang, 'toolbox_plugin_installed')
-                          : tUi(lang, 'toolbox_plugin_not_installed')}
-                      </span>
-                    </div>
-                    <p
-                      title={tUi(lang, 'toolbox_plugin_ide_desc')}
-                      className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate mt-0.5"
-                    >
-                      {tUi(lang, 'toolbox_plugin_ide_desc')}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={async () => {
-                    try {
-                      const st = pluginStatus.ide_installed
-                        ? await api.contextPluginUninstall('ide')
-                        : await api.contextPluginInstall('ide');
-                      setPluginStatus(st);
-                      showToast(
-                        st.ide_installed
-                          ? tUi(lang, 'toolbox_toast_ide_installed')
-                          : tUi(lang, 'toolbox_toast_ide_uninstalled')
-                      );
-                    } catch (e) {
-                      showToast(String(e));
-                    }
-                  }}
-                  className={`min-w-[68px] text-center px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors shrink-0 cursor-pointer ${
-                    pluginStatus.ide_installed
-                      ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
-                  }`}
-                >
-                  {pluginStatus.ide_installed
-                    ? tUi(lang, 'toolbox_btn_uninstall')
-                    : tUi(lang, 'toolbox_btn_install')}
-                </button>
-              </div>
-
-              {/* 插件 3: Antigravity CLI (agy 状态栏) */}
-              <div className="p-2.5 rounded-xl bg-slate-50/70 dark:bg-white/[0.025] border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-7 h-7 rounded-lg bg-slate-200/70 dark:bg-white/[0.06] text-slate-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                    <Terminal className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11.5px] font-semibold text-gray-900 dark:text-zinc-100">
-                        {tUi(lang, 'toolbox_plugin_cli_title')}
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-medium ${
-                          pluginStatus.cli_installed
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-slate-200/70 dark:bg-white/[0.06] text-slate-500 dark:text-zinc-400'
-                        }`}
-                      >
-                        {pluginStatus.cli_installed
-                          ? tUi(lang, 'toolbox_plugin_installed')
-                          : tUi(lang, 'toolbox_plugin_not_installed')}
-                      </span>
-                    </div>
-                    <p
-                      title={tUi(lang, 'toolbox_plugin_cli_desc')}
-                      className="text-[10.5px] text-slate-500 dark:text-zinc-400 truncate mt-0.5"
-                    >
-                      {tUi(lang, 'toolbox_plugin_cli_desc')}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={async () => {
-                    try {
-                      const st = pluginStatus.cli_installed
-                        ? await api.contextPluginUninstall('cli')
-                        : await api.contextPluginInstall('cli');
-                      setPluginStatus(st);
-                      showToast(
-                        st.cli_installed
-                          ? tUi(lang, 'toolbox_toast_cli_installed')
-                          : tUi(lang, 'toolbox_toast_cli_uninstalled')
-                      );
-                    } catch (e) {
-                      showToast(String(e));
-                    }
-                  }}
-                  className={`min-w-[68px] text-center px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors shrink-0 cursor-pointer ${
-                    pluginStatus.cli_installed
-                      ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white shadow-2xs'
-                  }`}
-                >
-                  {pluginStatus.cli_installed
-                    ? tUi(lang, 'toolbox_btn_uninstall')
-                    : tUi(lang, 'toolbox_btn_install')}
-                </button>
-              </div>
-            </div>
-
-            {/* 底部紧凑入口速览卡（视觉平衡 + 实用引导） */}
-            <div className="mt-auto pt-2.5 border-t border-gray-100 dark:border-white/[0.06]">
-              <div className="p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-slate-200/60 dark:border-white/[0.05] flex flex-col gap-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
-                  {tUi(lang, 'toolbox_plugin_guide_title')}
-                </div>
-                <div className="flex flex-col gap-1 text-[10.5px] text-slate-500 dark:text-zinc-400">
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="w-1 h-1 rounded-full bg-blue-500/70 shrink-0" />
-                    <span className="truncate">{tUi(lang, 'toolbox_plugin_guide_sidecar')}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="w-1 h-1 rounded-full bg-violet-500/70 shrink-0" />
-                    <span className="truncate">{tUi(lang, 'toolbox_plugin_guide_ide')}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 truncate">
-                    <span className="w-1 h-1 rounded-full bg-emerald-500/70 shrink-0" />
-                    <span className="truncate">{tUi(lang, 'toolbox_plugin_guide_cli')}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
         {activeSection === 'operations' && (
           <section className="col-span-full min-w-0 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.08] p-5 shadow-xs">
             <div className="flex items-center gap-2 mb-1.5">

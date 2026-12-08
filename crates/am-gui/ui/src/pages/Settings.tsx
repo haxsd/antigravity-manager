@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+﻿import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Settings2,
   Terminal,
@@ -8,8 +8,6 @@ import {
   Trash2,
   Check,
   AppWindow,
-  Code2,
-  Puzzle,
   Github,
   Heart,
   X,
@@ -33,53 +31,7 @@ interface SettingsProps {
   lang: string;
 }
 
-type SettingsSection = 'general' | 'cli' | 'about';
-type CliPlatform = 'macos' | 'windows' | 'linux';
-
-function detectCliPlatform(sysPlatform?: string): CliPlatform {
-  const raw = (sysPlatform || '').toLowerCase();
-  if (raw === 'windows' || raw === 'win32') return 'windows';
-  if (raw === 'linux') return 'linux';
-  if (raw === 'macos' || raw === 'darwin') return 'macos';
-  if (typeof navigator !== 'undefined') {
-    const ua = `${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
-    if (ua.includes('win')) return 'windows';
-    if (ua.includes('linux') || ua.includes('x11')) return 'linux';
-  }
-  return 'macos';
-}
-
-function buildCliRegisterCommand(
-  targetPlatform: CliPlatform,
-  detectedPlatform: CliPlatform,
-  amCliPath?: string | null,
-  amInPath?: boolean
-): string {
-  const isCurrentOs = targetPlatform === detectedPlatform;
-  const rawPath = isCurrentOs ? (amCliPath || '').trim() : '';
-  const isDevTarget = /[/\\]target[/\\](debug|release)[/\\]/i.test(rawPath);
-  const usablePath = rawPath && !isDevTarget ? rawPath : '';
-
-  if (targetPlatform === 'windows') {
-    const winDir = usablePath
-      ? `'${usablePath.replace(/[/\\]am\.exe$/i, '').replace(/'/g, "''")}'`
-      : "(Join-Path $env:LOCALAPPDATA 'Antigravity Manager')";
-    return `$d = ${winDir}; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', $(if ($p) { "$p;$d" } else { $d }), 'User') }`;
-  }
-
-  if (targetPlatform === 'linux') {
-    if (isCurrentOs && amInPath) {
-      return 'am --version';
-    }
-    if (usablePath && usablePath !== '/usr/bin/am' && usablePath !== '/usr/local/bin/am') {
-      return `sudo ln -sf "${usablePath}" /usr/local/bin/am`;
-    }
-    return 'sudo install -Dm755 ./am /usr/local/bin/am';
-  }
-
-  const macPath = usablePath || '/Applications/Antigravity Manager.app/Contents/MacOS/am';
-  return `sudo ln -sf "${macPath}" /usr/local/bin/am`;
-}
+type SettingsSection = 'general' | 'about';
 
 const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
   <button
@@ -109,8 +61,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_VERSION_FALLBACK);
-  const [cliPlatform, setCliPlatform] = useState<CliPlatform>(() => detectCliPlatform());
-  const cliPlatformManual = useRef(false);
 
   // 通用偏好状态
   const [pollInterval, setPollInterval] = useState<'5m' | '15m' | '30m' | 'manual'>('15m');
@@ -124,17 +74,11 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   const [closeToTray, setCloseToTray] = useState(true);
   const [uiZoom, setUiZoom] = useState<number>(() => getStoredZoom());
 
-  // 自定义宿主路径状态
+  // 自定义客户端路径状态
   const [customPaths, setCustomPaths] = useState<{
     app: string;
-    ide: string;
-    plugin: string;
-    cli: string;
   }>({
     app: '',
-    ide: '',
-    plugin: '',
-    cli: '',
   });
 
   // 系统遥测与默认路径信息
@@ -147,15 +91,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     app_installed: true,
     app_path: '~/Library/Application Support/Antigravity/User/globalStorage',
     app_live: false,
-    ide_installed: true,
-    ide_path: '~/Library/Application Support/Antigravity IDE/User/globalStorage',
-    ide_live: false,
-    plugin_installed: false,
-    plugin_path: '~/.antigravity/acp-daemon.json',
-    plugin_live: false,
-    cli_installed: false,
-    cli_path: '~/.config/agy/credentials.json',
-    cli_live: false,
   });
 
   const isInitialLoad = useRef(true);
@@ -198,9 +133,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         if (cfg.custom_paths) {
           setCustomPaths({
             app: cfg.custom_paths.app || '',
-            ide: cfg.custom_paths.ide || '',
-            plugin: cfg.custom_paths.plugin || '',
-            cli: cfg.custom_paths.cli || '',
           });
         }
 
@@ -236,9 +168,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
       if (sys) {
         setSystemInfo(sys);
-        if (sys.platform && !cliPlatformManual.current) {
-          setCliPlatform(detectCliPlatform(sys.platform));
-        }
         if (sys.app_version) {
           setAppVersion(sys.app_version);
         }
@@ -364,9 +293,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
       },
       custom_paths: {
         app: effPaths.app.trim() || undefined,
-        ide: effPaths.ide.trim() || undefined,
-        plugin: effPaths.plugin.trim() || undefined,
-        cli: effPaths.cli.trim() || undefined,
       },
       tray: {
         enabled: effTrayEnabled,
@@ -459,11 +385,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
       id: 'general',
       label: tUi(lang, 'settings_general'),
       icon: Settings2,
-    },
-    {
-      id: 'cli',
-      label: tUi(lang, 'settings_cli'),
-      icon: Terminal,
     },
     {
       id: 'about',
@@ -891,24 +812,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     desc: tUi(lang, 'settings_desktop_desc'),
                     icon: AppWindow,
                   },
-                  {
-                    key: 'ide' as const,
-                    name: 'Antigravity IDE',
-                    desc: tUi(lang, 'settings_ide_desc'),
-                    icon: Code2,
-                  },
-                  {
-                    key: 'plugin' as const,
-                    name: tUi(lang, 'settings_host_plugin_name'),
-                    desc: tUi(lang, 'settings_plugin_desc'),
-                    icon: Puzzle,
-                  },
-                  {
-                    key: 'cli' as const,
-                    name: 'agy CLI',
-                    desc: tUi(lang, 'settings_cli_desc'),
-                    icon: Terminal,
-                  },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
@@ -961,202 +864,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
           </div>
         )}
 
-        {/* ========================================================= */}
-        {/* TAB 2: CLI 命令行支持 (专业开发者工具箱与命令矩阵)         */}
-        {/* ========================================================= */}
-        {activeSection === 'cli' && (
-          <div className="flex flex-col gap-3">
-            {/* CLI 终端命令全局支持说明 */}
-            <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
-              <div className="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                    <Terminal className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-xs font-bold text-gray-900 dark:text-zinc-100">
-                      {tUi(lang, 'settings_cli_title')}
-                    </h3>
-                    <p className="text-[10px] text-gray-400">
-                      {tUi(lang, 'settings_cli_subtitle')}
-                    </p>
-                  </div>
-                </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-mono font-semibold">
-                  am v{appVersion}
-                </span>
-              </div>
-
-              {/* 跨平台全局注册命令（自动识别当前系统，支持手动切换查看） */}
-              {(() => {
-                const detectedPlatform = detectCliPlatform(systemInfo.platform);
-                const cliRegCmd = buildCliRegisterCommand(
-                  cliPlatform,
-                  detectedPlatform,
-                  systemInfo.am_cli_path,
-                  systemInfo.am_in_path
-                );
-                const regTitle =
-                  cliPlatform === 'windows'
-                    ? tUi(lang, 'settings_cli_register_win_title')
-                    : cliPlatform === 'linux'
-                      ? tUi(lang, 'settings_cli_register_linux_title')
-                      : tUi(lang, 'settings_cli_symlink_title');
-                const regDesc =
-                  cliPlatform === 'windows'
-                    ? tUi(lang, 'settings_cli_register_win_desc')
-                    : cliPlatform === 'linux'
-                      ? tUi(lang, 'settings_cli_register_linux_desc')
-                      : tUi(lang, 'settings_cli_symlink_desc');
-                const showInPathBadge = cliPlatform === detectedPlatform && Boolean(systemInfo.am_in_path);
-
-                return (
-                  <div className="p-3 rounded-xl bg-gray-50/80 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 flex flex-col gap-2.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] font-semibold text-gray-800 dark:text-zinc-200">
-                            {regTitle}
-                          </span>
-                          {showInPathBadge && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-semibold">
-                              <Check className="w-2.5 h-2.5" />
-                              {tUi(lang, 'settings_cli_in_path')}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[9.5px] text-gray-400 mt-0.5">{regDesc}</div>
-                      </div>
-                      <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05] shrink-0">
-                        {(
-                          [
-                            { id: 'macos', label: 'macOS' },
-                            { id: 'windows', label: 'Windows' },
-                            { id: 'linux', label: 'Linux' },
-                          ] as const
-                        ).map((os) => (
-                          <button
-                            key={os.id}
-                            type="button"
-                            onClick={() => {
-                              cliPlatformManual.current = true;
-                              setCliPlatform(os.id);
-                            }}
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                              cliPlatform === os.id
-                                ? 'bg-white dark:bg-[#22242b] text-indigo-600 dark:text-indigo-400 shadow-2xs'
-                                : 'text-gray-500 dark:text-zinc-400 hover:text-gray-700 dark:hover:text-zinc-200'
-                            }`}
-                          >
-                            {os.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <code className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-gray-100 dark:bg-black/30 text-[10.5px] font-mono text-indigo-600 dark:text-indigo-400 select-all overflow-x-auto whitespace-nowrap">
-                        {cliRegCmd}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(cliRegCmd)}
-                        className="p-1.5 rounded-md hover:bg-gray-200 dark:hover:bg-white/10 text-gray-500 shrink-0 cursor-pointer"
-                      >
-                        {copiedCmd === cliRegCmd ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* CLI 命令矩阵速查表 */}
-            <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
-              <div className="pb-1.5 border-b border-gray-100 dark:border-white/5">
-                <h3 className="text-xs font-bold text-gray-900 dark:text-zinc-100">
-                  {tUi(lang, 'settings_cli_subcommands_title')}
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {[
-                  {
-                    category: tUi(lang, 'settings_cat_account_switch'),
-                    items: [
-                      { cmd: 'am list', desc: tUi(lang, 'settings_cli_list_desc') },
-                      { cmd: 'am current', desc: tUi(lang, 'settings_cli_current_desc') },
-                      { cmd: 'am switch --target ide <email>', desc: tUi(lang, 'settings_cli_switch_ide_desc') },
-                      { cmd: 'am switch --target app <email>', desc: tUi(lang, 'settings_cli_switch_app_desc') },
-                    ],
-                  },
-                  {
-                    category: tUi(lang, 'settings_cat_refresh_health'),
-                    items: [
-                      { cmd: 'am refresh --all', desc: tUi(lang, 'settings_cli_refresh_all_desc') },
-                      { cmd: 'am refresh --id <id>', desc: tUi(lang, 'settings_cli_refresh_id_desc') },
-                      { cmd: 'am login', desc: tUi(lang, 'settings_cli_login_desc') },
-                      { cmd: 'am add --email <email> --refresh-token <rt>', desc: tUi(lang, 'settings_cli_add_rt_desc') },
-                    ],
-                  },
-                  {
-                    category: tUi(lang, 'settings_cat_telemetry_stats'),
-                    items: [
-                      { cmd: 'am stats --view all', desc: tUi(lang, 'settings_cli_stats_desc') },
-                      { cmd: 'am watch', desc: tUi(lang, 'settings_cli_watch_desc') },
-                      { cmd: 'am context', desc: tUi(lang, 'settings_cli_context_desc') },
-                    ],
-                  },
-                  {
-                    category: tUi(lang, 'settings_cat_backup_config'),
-                    items: [
-                      { cmd: 'am export > backup.json', desc: tUi(lang, 'settings_cli_export_desc') },
-                      { cmd: 'am import backup.json', desc: tUi(lang, 'settings_cli_import_desc') },
-                      { cmd: 'am config --show', desc: tUi(lang, 'settings_cli_config_desc') },
-                    ],
-                  },
-                ].map((sec) => (
-                  <div
-                    key={sec.category}
-                    className="p-3 rounded-xl bg-gray-50/80 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 flex flex-col gap-2"
-                  >
-                    <div className="text-[11px] font-bold text-gray-900 dark:text-zinc-200 pb-1 border-b border-gray-100 dark:border-white/5">
-                      {sec.category}
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      {sec.items.map((it) => (
-                        <div key={it.cmd} className="flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <code className="text-[10.5px] font-mono text-indigo-600 dark:text-indigo-400 font-semibold truncate block">
-                                {it.cmd}
-                              </code>
-                            </div>
-                            <div className="text-[9.5px] text-gray-400 mt-0.5">{it.desc}</div>
-                          </div>
-                          <button
-                            onClick={() => handleCopy(it.cmd)}
-                            className="p-1 rounded-md hover:bg-gray-200 dark:hover:bg-white/10 text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
-                          >
-                            {copiedCmd === it.cmd ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* ========================================================= */}
         {/* TAB 3: 数据存储与关于 (本地 SQLite 备份 + 版本与开源赞助)    */}

@@ -1,4 +1,4 @@
-import { api, HostTarget, UiStateConfig } from '../api';
+﻿import { api, HostTarget, UiStateConfig } from '../api';
 import type { TabId } from '../components/navbar/NavMenu';
 
 export type DashboardPickStrategy = 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used';
@@ -7,7 +7,7 @@ export type AccountsSortMode = 'health_default' | 'name_asc' | 'tier_desc' | 'cu
 export type AccountsViewMode = 'table' | 'card';
 
 export const VALID_TABS: readonly TabId[] = ['dashboard', 'accounts', 'stats', 'toolbox', 'settings'];
-const VALID_HOSTS: readonly HostTarget[] = ['app', 'ide', 'plugin', 'cli'];
+const VALID_HOSTS: readonly HostTarget[] = ['app'];
 const VALID_PICK_STRATEGIES: readonly DashboardPickStrategy[] = [
   'max-quota',
   'expiring-soon',
@@ -130,7 +130,7 @@ export function readStoredDashboardHost(): HostTarget | null {
 
 export function readMiniHost(): HostTarget {
   const saved = readLs(STORAGE_KEYS.miniHost);
-  return VALID_HOSTS.find(host => host === saved) ?? 'ide';
+  return VALID_HOSTS.find(host => host === saved) ?? 'app';
 }
 
 export function saveMiniHost(host: HostTarget): void {

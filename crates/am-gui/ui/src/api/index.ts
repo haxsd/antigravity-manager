@@ -3,19 +3,12 @@ import packageJson from '../../package.json';
 
 export const APP_VERSION_FALLBACK = packageJson.version;
 
-export type HostTarget = 'app' | 'ide' | 'plugin' | 'cli';
+export type HostTarget = 'app';
 
 export interface ActiveHostStatus {
   app_account?: string | null;
   app_running: boolean;
   app_version?: string | null;
-  ide_account?: string | null;
-  ide_running: boolean;
-  ide_version?: string | null;
-  plugin_account?: string | null;
-  plugin_running: boolean;
-  agy_account?: string | null;
-  agy_running?: boolean;
 }
 
 export interface ModelQuota {
@@ -118,9 +111,6 @@ export interface AutoSwitchConfig {
 
 export interface CustomPathsConfig {
   app?: string;
-  ide?: string;
-  plugin?: string;
-  cli?: string;
 }
 
 export type TrayClickAction = 'popover' | 'main' | 'menu';
@@ -208,15 +198,6 @@ export interface SystemInfo {
   app_installed: boolean;
   app_path: string;
   app_live: boolean;
-  ide_installed: boolean;
-  ide_path: string;
-  ide_live: boolean;
-  plugin_installed: boolean;
-  plugin_path: string;
-  plugin_live: boolean;
-  cli_installed: boolean;
-  cli_path: string;
-  cli_live: boolean;
 }
 
 export interface ImportReport {
@@ -242,7 +223,7 @@ export type LocalUsageSummary = {
 
 export type LocalUsageReport = {
   sources: {
-    source: 'antigravity' | 'agy' | 'gemini_cli';
+    source: 'antigravity';
     status: 'complete' | 'partial' | 'unconfigured';
     skipped_files: number;
     skipped_records: number;
@@ -753,29 +734,24 @@ export const api = {
     return invokeTauri<ProxyStatus>('proxy_stop');
   },
 
-  async proxyLaunchApp(target: 'app' | 'ide' | 'cli', proxyUrl?: string): Promise<number> {
+  async proxyLaunchApp(target: 'app', proxyUrl?: string): Promise<number> {
     if (!isTauri()) return 0;
     return invokeTauri<number>('proxy_launch_app', { target, proxyUrl: proxyUrl ?? null });
   },
 
-  async proxyInstallShellHook(enable: boolean, proxyUrl?: string): Promise<string> {
-    if (!isTauri()) return '~/.zshrc';
-    return invokeTauri<string>('proxy_install_shell_hook', { enable, proxyUrl: proxyUrl ?? null });
-  },
-
-  async proxyCreateMacosWrapper(target: 'app' | 'ide', proxyUrl?: string): Promise<string> {
+  async proxyCreateMacosWrapper(target: 'app', proxyUrl?: string): Promise<string> {
     if (!isTauri()) return '~/Desktop/Antigravity (No-TUN).app';
     return invokeTauri<string>('proxy_create_macos_wrapper', { target, proxyUrl: proxyUrl ?? null });
   },
 
-  async proxyRemoveMacosWrapper(target: 'app' | 'ide'): Promise<boolean> {
+  async proxyRemoveMacosWrapper(target: 'app'): Promise<boolean> {
     if (!isTauri()) return true;
     return invokeTauri<boolean>('proxy_remove_macos_wrapper', { target });
   },
 
   async proxyGetIntegrations(): Promise<ProxyIntegrations> {
     if (!isTauri()) {
-      return { app_wrapper: false, ide_wrapper: false, shell_hook: false, ide_settings_proxy: null };
+      return { app_wrapper: false };
     }
     return invokeTauri<ProxyIntegrations>('proxy_get_integrations');
   },
@@ -788,26 +764,6 @@ export const api = {
   async proxySetAutoNoTun(enabled: boolean, proxyUrl?: string | null): Promise<void> {
     if (!isTauri()) return;
     return invokeTauri<void>('proxy_set_auto_no_tun', { enabled, proxyUrl: proxyUrl ?? null });
-  },
-
-  async contextPluginStatus(): Promise<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }> {
-    if (!isTauri()) return { ide_installed: false, mcp_installed: false, cli_installed: false };
-    return invokeTauri<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }>('context_plugin_status');
-  },
-
-  async contextPluginInstall(target: 'ide' | 'mcp' | 'cli'): Promise<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }> {
-    if (!isTauri()) return { ide_installed: false, mcp_installed: false, cli_installed: false };
-    return invokeTauri<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }>('context_plugin_install', { target });
-  },
-
-  async contextPluginUninstall(target: 'ide' | 'mcp' | 'cli'): Promise<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }> {
-    if (!isTauri()) return { ide_installed: false, mcp_installed: false, cli_installed: false };
-    return invokeTauri<{ ide_installed: boolean; mcp_installed: boolean; cli_installed: boolean }>('context_plugin_uninstall', { target });
-  },
-
-  async proxySyncIdeSettings(proxyUrl: string | null): Promise<void> {
-    if (!isTauri()) return;
-    return invokeTauri<void>('proxy_sync_ide_settings', { proxyUrl });
   },
 
   // 26. 多语言本地化（零 ASAR 侵入）
@@ -854,9 +810,6 @@ export interface LocalizeStatus {
 
 export interface ProxyIntegrations {
   app_wrapper: boolean;
-  ide_wrapper: boolean;
-  shell_hook: boolean;
-  ide_settings_proxy?: string | null;
 }
 
 export interface ProxyNode {

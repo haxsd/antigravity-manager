@@ -346,9 +346,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
             Boolean(targetAccount && (targetAccount === acc.id || targetAccount.toLowerCase() === acc.email.toLowerCase()));
 
           if (matches(hosts?.app_account)) activeHostsList.push('app');
-          if (matches(hosts?.ide_account)) activeHostsList.push('ide');
-          if (matches(hosts?.plugin_account)) activeHostsList.push('plugin');
-          if (matches(hosts?.agy_account)) activeHostsList.push('cli');
 
           // 真实订阅等级判定：直接复用 Antigravity Tools getAccountTier
           const tier = getAccountTier(acc);
@@ -805,8 +802,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       const verStr =
         host === 'app' && activeHostsStatus?.app_version
           ? ` (v${activeHostsStatus.app_version})`
-          : host === 'ide' && activeHostsStatus?.ide_version
-          ? ` (v${activeHostsStatus.ide_version})`
           : '';
 
       const successMsg = tUi(lang, 'toast_switched_host', { host: hostLabel, version: verStr, account: emailName });
@@ -1903,12 +1898,9 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                     <td className="px-2 py-2 align-middle text-center whitespace-nowrap">
                       <div className="p-1 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-[164px] mx-auto shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
                         {/* 第一行：4 个端纯文本切换按钮 (Apple HIG 分段选择器风格，去除突兀蓝底，高雅内敛) */}
-                        <div className="grid grid-cols-4 gap-0.5 w-full bg-gray-200/60 dark:bg-black/40 p-0.5 rounded-lg border border-black/5 dark:border-white/5">
+                        <div className="grid grid-cols-1 gap-0.5 w-full bg-gray-200/60 dark:bg-black/40 p-0.5 rounded-lg border border-black/5 dark:border-white/5">
                           {[
                             { id: 'app' as HostTarget, label: tUi(lang, 'host_app') },
-                            { id: 'ide' as HostTarget, label: tUi(lang, 'host_ide') },
-                            { id: 'plugin' as HostTarget, label: tUi(lang, 'host_plugin') },
-                            { id: 'cli' as HostTarget, label: tUi(lang, 'host_cli') },
                           ].map((host) => {
                             const isActive = acc.activeHosts.includes(host.id);
                             const isSwitching = switchingHost?.id === acc.id && switchingHost?.host === host.id;
@@ -2236,12 +2228,9 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                 {/* 卡片底栏：100% 结构对齐列表控制台 (首行纯文字 4 端切号分段器 + 次行操作工具条) */}
                 <div className="p-1 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-full shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
                   {/* 第一行：4 端切号分段器 (完全对齐列表样式) */}
-                  <div className="grid grid-cols-4 gap-0.5 w-full bg-gray-200/60 dark:bg-black/40 p-0.5 rounded-lg border border-black/5 dark:border-white/5">
+                  <div className="grid grid-cols-1 gap-0.5 w-full bg-gray-200/60 dark:bg-black/40 p-0.5 rounded-lg border border-black/5 dark:border-white/5">
                     {[
                       { id: 'app' as HostTarget, label: tUi(lang, 'host_app') },
-                      { id: 'ide' as HostTarget, label: tUi(lang, 'host_ide') },
-                      { id: 'plugin' as HostTarget, label: tUi(lang, 'host_plugin') },
-                      { id: 'cli' as HostTarget, label: tUi(lang, 'host_cli') },
                     ].map((host) => {
                       const isActive = acc.activeHosts.includes(host.id);
                       const isSwitching = switchingHost?.id === acc.id && switchingHost?.host === host.id;

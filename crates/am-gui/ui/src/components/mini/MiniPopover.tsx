@@ -1,9 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   AppWindow,
-  Code2,
-  Puzzle,
-  Terminal,
   Sparkles,
   RefreshCw,
   Pin,
@@ -519,14 +516,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
   };
 
   const activeAccountForHost = useMemo(() => {
-    const targetKey =
-      selectedHost === 'app'
-        ? hosts?.app_account
-        : selectedHost === 'ide'
-        ? hosts?.ide_account
-        : selectedHost === 'plugin'
-        ? hosts?.plugin_account
-        : hosts?.agy_account;
+    const targetKey = hosts?.app_account;
 
     if (targetKey) {
       const found = accounts.find(
@@ -661,9 +651,6 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
 
   const hostTabs: { id: HostTarget; label: string; live: boolean; icon: React.FC<{ className?: string }> }[] = [
     { id: 'app', label: 'App', live: Boolean(hosts?.app_running), icon: AppWindow },
-    { id: 'ide', label: 'IDE', live: Boolean(hosts?.ide_running), icon: Code2 },
-    { id: 'plugin', label: tUi(lang, 'mini_host_plugin'), live: Boolean(hosts?.plugin_running), icon: Puzzle },
-    { id: 'cli', label: 'CLI', live: Boolean(hosts?.agy_running), icon: Terminal },
   ];
 
   const activeTier = activeAccountForHost ? resolveTier(activeAccountForHost) : 'FREE';
