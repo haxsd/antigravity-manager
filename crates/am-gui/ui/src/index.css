@@ -1,0 +1,161 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 禁止过度滚动和橡皮筋晃动 */
+html,
+body,
+#root {
+  overscroll-behavior: none;
+  height: 100%;
+  width: 100%;
+  overflow-y: hidden;
+  overflow-x: hidden;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+html {
+  background-color: #F3F4F6;
+}
+
+html.dark {
+  background-color: #09090b;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "Segoe UI", "Roboto", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #F3F4F6;
+}
+
+.dark body {
+  background-color: #09090b;
+}
+
+/* 主题切换瞬间冻结子元素 CSS 过渡与重型模糊层，避免 View Transition 捕获到半暗半明中间帧及 GPU 掉帧 */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 窗口隐藏或切到后台时暂停全部无限 CSS 动画（animate-ping/pulse/spin），避免空耗 GPU 与电量 */
+html.app-hidden *,
+html.app-hidden *::before,
+html.app-hidden *::after {
+  animation-play-state: paused !important;
+}
+
+/* ==================== 跨平台 120Hz 黄金 View Transitions 规则 ==================== */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+  will-change: clip-path;
+}
+
+/* 浅 → 深：深色新画布从月牙按钮向外平滑扩散 */
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* 深 → 浅：深色旧幕布向太阳按钮平滑收拢，底层已完全就绪的浅色画布零闪烁显现 */
+html.theme-to-light::view-transition-old(root) {
+  z-index: 9999;
+}
+
+html.theme-to-light::view-transition-new(root) {
+  z-index: 1;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus,
+button:focus-visible {
+  outline: none;
+}
+
+/* 精致窄滚动条 (适配悬浮小窗与列表) */
+.mini-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.mini-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mini-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+.mini-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+.dark .mini-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+.dark .mini-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* 主画布轻盈细滚动条 (避免 macOS 默认粗灰轨道破坏 Bento 轻盈感) */
+.app-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.app-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.app-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.32);
+  border-radius: 9999px;
+}
+.app-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.52);
+}
+.dark .app-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+.dark .app-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* 隐藏原生滚动条轨道但保留顺滑滚动能力 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* 列表底部柔和渐隐遮罩，避免滚动项文字被生硬腰斩 */
+.fade-mask-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 80%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 80%, transparent 100%);
+}
+
+/* 悬浮小窗列表底部极轻渐隐，避免露出 2px 卡片硬边同时保持末项清晰 */
+.fade-mask-bottom-soft {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 88%, transparent 100%);
+}
+
+/* 横向胶囊条右侧柔和渐隐遮罩，避免滚动标签被硬裁切 */
+.fade-mask-right {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
+}
