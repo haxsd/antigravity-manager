@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "am-gui"
 version = "1.0.0"
 description = "Antigravity Manager Lightweight GUI"
