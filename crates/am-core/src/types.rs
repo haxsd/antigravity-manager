@@ -382,15 +382,6 @@ pub struct ActiveHostStatus {
     pub app_running: bool,
     #[serde(default)]
     pub app_version: Option<String>,
-    pub ide_account: Option<String>,
-    pub ide_running: bool,
-    #[serde(default)]
-    pub ide_version: Option<String>,
-    pub plugin_account: Option<String>,
-    pub plugin_running: bool,
-    pub agy_account: Option<String>,
-    #[serde(default)]
-    pub agy_running: bool,
 }
 
 #[cfg(test)]

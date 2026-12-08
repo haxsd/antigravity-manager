@@ -673,43 +673,12 @@ impl SwitchEngine {
         }
     }
 
-    /// 判定是否为终端独立运行的 `agy` CLI 进程（严格排除 Gemini.app / Antigravity.app / IDE 内嵌的 Helper 与 Hub 语言服务）
-    pub(super) fn is_standalone_agy_cli_process(name: &str, exe: &str, cmd: &str) -> bool {
-        let is_agy_bin = name == "agy"
-            || name == "agy.exe"
-            || exe.ends_with("/agy")
-            || exe.ends_with("\\agy.exe");
-        if !is_agy_bin {
-            return false;
-        }
-        // 排除 macOS/Windows/Linux 桌面应用包内嵌的 helper / hub 子进程（例如 /Applications/Gemini.app/Contents/Helpers/agy --hub）
-        if exe.contains(".app/contents/")
-            || exe.contains("/helpers/")
-            || exe.contains("\\helpers\\")
-            || exe.contains("/resources/")
-            || exe.contains("\\resources\\")
-            || is_antigravity_ide_str(exe)
-            || is_antigravity_ide_str(cmd)
-            || cmd.contains("--hub")
-            || cmd.contains("--use_host_auth")
-            || cmd.contains("--host_bridge_url")
-            || cmd.contains("--lsp")
-            || cmd.contains("--language-server")
-        {
-            return false;
-        }
-        true
-    }
-
-    /// 从已刷新的单份 `System` 快照中单遍探测四个宿主的运行状态（避免重复扫描 OS 进程表）
+    /// 从已刷新的单份 `System` 快照中单遍探测客户端运行状态（避免重复扫描 OS 进程表）
     pub(crate) fn detect_active_hosts_from_sys(sys: &System) -> crate::types::ActiveHostStatus {
         let mut app_running = false;
-        let mut ide_running = false;
-        let mut plugin_running = false;
-        let mut agy_running = false;
 
         for (pid, process) in sys.processes() {
-            if app_running && ide_running && plugin_running && agy_running {
+            if app_running {
                 break;
             }
 
@@ -726,47 +695,21 @@ impl SwitchEngine {
                 .collect::<Vec<_>>()
                 .join(" ");
 
-            if !plugin_running
-                && (name.contains("agy_acp_server") || cmd.contains("agy_acp_server"))
+            if !Self::is_manager_or_tools_process(pid_u32, &name, &exe, &cmd)
+                && Self::is_classic_process(pid_u32, &name, &exe, &cmd)
             {
-                plugin_running = true;
-            }
-
-            if !agy_running && Self::is_standalone_agy_cli_process(&name, &exe, &cmd) {
-                agy_running = true;
-            }
-
-            if (!app_running || !ide_running)
-                && !Self::is_manager_or_tools_process(pid_u32, &name, &exe, &cmd)
-            {
-                if !ide_running
-                    && (is_antigravity_ide_str(&name)
-                        || is_antigravity_ide_str(&exe)
-                        || is_antigravity_ide_str(&cmd))
-                {
-                    ide_running = true;
-                } else if !app_running && Self::is_classic_process(pid_u32, &name, &exe, &cmd) {
-                    app_running = true;
-                }
+                app_running = true;
             }
         }
 
         let app_version = crate::version::get_antigravity_version()
             .ok()
             .map(|v| v.short_version);
-        let ide_version: Option<String> = None;
 
         crate::types::ActiveHostStatus {
             app_account: None,
             app_running,
             app_version,
-            ide_account: None,
-            ide_running,
-            ide_version,
-            plugin_account: None,
-            plugin_running,
-            agy_account: None,
-            agy_running,
         }
     }
 

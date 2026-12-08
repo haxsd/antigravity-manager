@@ -1,4 +1,4 @@
-﻿pub use am_proxy;
+pub use am_proxy;
 pub mod auth;
 pub mod config;
 pub mod context_monitor;
@@ -611,9 +611,10 @@ impl AntigravityManager {
     ) -> ActiveHostStatus {
         let mut status = switcher::SwitchEngine::detect_active_hosts();
 
-        let (idx_curr, idx_target, idx_app, idx_ide, idx_acp, idx_agy) = storage
+        let (idx_curr, idx_app) = storage
             .get_active_index_context()
-            .unwrap_or((None, None, None, None, None, None));
+            .map(|(curr, _target, app, _ide, _acp, _agy)| (curr, app))
+            .unwrap_or((None, None));
 
         let summaries = storage.list_account_summaries().unwrap_or_default();
 
@@ -631,13 +632,7 @@ impl AntigravityManager {
             if trimmed.is_empty() {
                 return None;
             }
-            let fast_candidates = [
-                idx_ide.as_deref(),
-                idx_app.as_deref(),
-                idx_agy.as_deref(),
-                idx_acp.as_deref(),
-                idx_curr.as_deref(),
-            ];
+            let fast_candidates = [idx_app.as_deref(), idx_curr.as_deref()];
             for cid in fast_candidates.into_iter().flatten() {
                 if let Ok(Some(acc)) = storage.get_account(cid) {
                     if acc.token.refresh_token.trim() == trimmed {
@@ -673,17 +668,6 @@ impl AntigravityManager {
                 None
             };
 
-        let ide_sqlite_email =
-            switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity IDE")
-                .and_then(|rt| find_by_rt(&rt).map(|(_, email)| email))
-                .or_else(|| switcher::SwitchEngine::read_account_from_sqlite("Antigravity IDE"));
-
-        let ide_app_storage_email = if ide_sqlite_email.is_none() {
-            switcher::SwitchEngine::read_app_storage_account("Antigravity IDE", status.ide_running)
-        } else {
-            None
-        };
-
         let keyring_resolved =
             switcher::SwitchEngine::read_system_keyring_credential().and_then(&resolve_cred);
         let standalone_resolved = if keyring_resolved.is_none() {
@@ -709,184 +693,62 @@ impl AntigravityManager {
             None
         };
 
-        let cli_dir_exists = switcher::SwitchEngine::has_antigravity_cli_dir();
-        let cli_exclusive_resolved =
-            switcher::SwitchEngine::read_cli_exclusive_credential().and_then(&resolve_cred);
-        let cli_fallback_resolved = if cli_exclusive_resolved.is_none()
-            && keyring_resolved.is_none()
-            && (status.agy_running || cli_dir_exists || idx_agy.is_some())
-        {
-            switcher::SwitchEngine::read_gemini_cli_fallback_credential().and_then(&resolve_cred)
-        } else {
-            None
-        };
-
-        let acp_resolved =
-            switcher::SwitchEngine::read_acp_plugin_credential().and_then(&resolve_cred);
-
         let idx_curr_email = idx_curr.as_deref().and_then(&find_email_by_id);
         let idx_app_email = idx_app.as_deref().and_then(&find_email_by_id);
-        let idx_ide_email = idx_ide.as_deref().and_then(&find_email_by_id);
-        let idx_agy_email = idx_agy.as_deref().and_then(&find_email_by_id);
-        let idx_acp_email = idx_acp.as_deref().and_then(&find_email_by_id);
 
-        Self::apply_host_credential_signals(
+        Self::apply_app_credential_signals(
             &mut status,
-            HostCredentialSignals {
-                idx_target,
+            AppCredentialSignals {
                 idx_curr_email,
-                idx_app,
                 idx_app_email,
-                idx_ide,
-                idx_ide_email,
-                idx_agy,
-                idx_agy_email,
-                idx_acp_email,
-                ide_sqlite_email,
-                ide_app_storage_email,
                 keyring_resolved,
                 standalone_resolved,
                 app_storage_email,
                 classic_sqlite_email,
-                cli_dir_exists,
-                cli_exclusive_resolved,
-                cli_fallback_resolved,
-                acp_resolved,
             },
         );
 
         status
     }
 
-    /// 根据各宿主独立/共享凭据信号归属每个宿主的当前生效账号（纯函数，便于覆盖全场景单测）
-    fn apply_host_credential_signals(
-        status: &mut ActiveHostStatus,
-        signals: HostCredentialSignals,
-    ) {
-        let email_eq = |a: Option<&str>, b: &str| -> bool {
-            a.map(|x| x.eq_ignore_ascii_case(b)).unwrap_or(false)
-        };
-
-        // 1. Antigravity IDE：严禁读取系统 Keyring，优先 state.vscdb -> IDE app_storage.json -> idx_ide
-        status.ide_account = signals
-            .ide_sqlite_email
-            .or(signals.ide_app_storage_email)
-            .or(signals.idx_ide_email.clone());
-
-        // 2. Antigravity 原生桌面版 (App)：>= 2.0.0 使用系统 Keyring（及 jetski-standalone 文件回退）+ App 专属 app_storage.json
+    /// 根据客户端凭据信号判定当前生效账号（纯函数，便于覆盖全场景单测）
+    fn apply_app_credential_signals(status: &mut ActiveHostStatus, signals: AppCredentialSignals) {
         let is_classic_v2 = status
             .app_version
             .as_deref()
             .map(|v| version::compare_version(v, "2.0.0") != std::cmp::Ordering::Less)
             .unwrap_or(true);
 
-        let shared_desktop_cred = signals
-            .keyring_resolved
-            .as_ref()
-            .or(signals.standalone_resolved.as_ref());
-        let app_present = status.app_running
-            || status.app_version.is_some()
-            || signals.app_storage_email.is_some()
-            || signals.idx_app.is_some();
-
         if is_classic_v2 {
-            if let Some((ref k_id_opt, ref k_email)) = shared_desktop_cred {
-                let confirmed_by_app_storage =
-                    email_eq(signals.app_storage_email.as_deref(), k_email);
-                let confirmed_by_idx_app = (k_id_opt.is_some() && signals.idx_app == *k_id_opt)
-                    || email_eq(signals.idx_app_email.as_deref(), k_email);
-
-                let matches_recent_ide_switch = signals.idx_target.as_deref() == Some("ide")
-                    && ((k_id_opt.is_some() && signals.idx_ide == *k_id_opt)
-                        || email_eq(signals.idx_ide_email.as_deref(), k_email)
-                        || email_eq(status.ide_account.as_deref(), k_email));
-                let matches_recent_agy_switch = signals.idx_target.as_deref() == Some("agy")
-                    && ((k_id_opt.is_some() && signals.idx_agy == *k_id_opt)
-                        || email_eq(signals.idx_agy_email.as_deref(), k_email));
-
-                let has_distinct_app_record =
-                    signals.app_storage_email.is_some() || signals.idx_app.is_some();
-
-                let allow_shared_cred = if confirmed_by_app_storage || confirmed_by_idx_app {
-                    true
-                } else if matches_recent_ide_switch {
-                    // Antigravity 2.0+ 与 Antigravity IDE 2.6+ 共享系统 Keyring：
-                    // 若 App 已安装/运行且无冲突的专属记录，直接反映真实生效的共享 Keyring；
-                    // 若 App 未安装，或已有明确不同的 App 专属记录，则避免误覆盖。
-                    app_present && !has_distinct_app_record
-                } else if matches_recent_agy_switch {
-                    status.app_running && !has_distinct_app_record
-                } else {
-                    // classic/all/外部原生登录（或 Keyring 与最近 ide/agy 切换账号不同）
-                    app_present || (status.ide_account.is_none() && signals.idx_agy.is_none())
-                };
-
-                if allow_shared_cred {
-                    status.app_account = Some(k_email.clone());
+            // 2.0+ 客户端凭据存于系统 Keyring（jetski-standalone 文件为回退）
+            if let Some((_, k_email)) = signals.keyring_resolved {
+                status.app_account = Some(k_email);
+            }
+            if status.app_account.is_none() {
+                if let Some((_, email)) = signals.standalone_resolved {
+                    status.app_account = Some(email);
                 }
             }
-
             if status.app_account.is_none() {
-                status.app_account = signals.app_storage_email.clone();
+                status.app_account = signals.app_storage_email;
             }
             if status.app_account.is_none() {
-                status.app_account = signals.idx_app_email.clone();
+                status.app_account = signals.idx_app_email;
             }
             if status.app_account.is_none() && status.app_version.is_none() {
-                status.app_account = signals.classic_sqlite_email.clone();
+                status.app_account = signals.classic_sqlite_email;
             }
         } else {
+            // 1.x 客户端凭据只存在 state.vscdb
             status.app_account = signals
                 .classic_sqlite_email
-                .or(signals.app_storage_email.clone())
-                .or(signals.idx_app_email.clone());
+                .or(signals.app_storage_email)
+                .or(signals.idx_app_email);
         }
 
-        // 3. Antigravity CLI (agy)：
-        // 优先专属文件 antigravity-oauth-token；原生 agy CLI 在无独立文件时直接读取系统 Keyring，
-        // 仅当确认本机使用过/运行着 CLI 时才认领共享 Keyring，避免污染未安装 CLI 的环境。
-        let cli_present = status.agy_running || signals.cli_dir_exists || signals.idx_agy.is_some();
-        if let Some((_, cli_email)) = signals.cli_exclusive_resolved {
-            status.agy_account = Some(cli_email);
-        } else if let Some((ref k_id_opt, ref k_email)) = signals.keyring_resolved {
-            let explicit_agy = signals.idx_target.as_deref() == Some("agy")
-                || (k_id_opt.is_some() && signals.idx_agy == *k_id_opt)
-                || email_eq(signals.idx_agy_email.as_deref(), k_email);
-            if explicit_agy || (cli_present && signals.idx_agy.is_none()) {
-                status.agy_account = Some(k_email.clone());
-            }
-        }
-        if status.agy_account.is_none() {
-            status.agy_account = signals.idx_agy_email.clone();
-        }
-        if status.agy_account.is_none() && cli_present {
-            if let Some((_, fb_email)) = signals.cli_fallback_resolved {
-                status.agy_account = Some(fb_email);
-            }
-        }
-
-        // 4. ACP 插件 (Plugin)：优先 acp_token.json / macOS Keychain (gemini:antigravity-acp) -> idx_acp
-        if let Some((_, acp_email)) = signals.acp_resolved {
-            status.plugin_account = Some(acp_email);
-        }
-        if status.plugin_account.is_none() {
-            status.plugin_account = signals.idx_acp_email;
-        }
-
-        // 5. 兼容旧版单一 current_account_id 兜底
-        if status.app_account.is_none()
-            && status.ide_account.is_none()
-            && status.agy_account.is_none()
-            && status.plugin_account.is_none()
-        {
-            if let Some(email) = signals.idx_curr_email {
-                match signals.idx_target.as_deref() {
-                    Some("ide") => status.ide_account = Some(email),
-                    Some("agy" | "cli") => status.agy_account = Some(email),
-                    Some("acp" | "plugin") => status.plugin_account = Some(email),
-                    _ => status.app_account = Some(email),
-                }
-            }
+        // 兼容旧版单一 current_account_id 兜底
+        if status.app_account.is_none() {
+            status.app_account = signals.idx_curr_email;
         }
     }
 
@@ -1403,29 +1265,8 @@ impl AntigravityManager {
         let default_app = switcher::SwitchEngine::resolve_app_user_storage_dir("Antigravity")
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        let default_ide = switcher::SwitchEngine::resolve_app_user_storage_dir("Antigravity IDE")
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let default_plugin = home
-            .join(".antigravity/acp-daemon.json")
-            .to_string_lossy()
-            .to_string();
-        let default_cli = home
-            .join(".config/agy/credentials.json")
-            .to_string_lossy()
-            .to_string();
-
         let app_path = cfg.custom_paths.app.unwrap_or(default_app);
-        // 精简分叉不再支持 IDE / ACP 插件 / CLI 的自定义路径覆盖，仅报告探测到的默认位置。
-        let ide_path = default_ide;
-        let plugin_path = default_plugin;
-        let cli_path = default_cli;
-
         let app_installed = !app_path.is_empty() && PathBuf::from(&app_path).exists();
-        let ide_installed =
-            (!ide_path.is_empty() && PathBuf::from(&ide_path).exists()) || gemini_db.exists();
-        let plugin_installed = PathBuf::from(&plugin_path).exists();
-        let cli_installed = PathBuf::from(&cli_path).exists();
 
         let total_logged_requests = stats::StatsEngine::count_total_requests();
         let platform = std::env::consts::OS.to_string();
@@ -1444,15 +1285,6 @@ impl AntigravityManager {
             app_installed,
             app_path,
             app_live: hosts.app_running,
-            ide_installed,
-            ide_path,
-            ide_live: hosts.ide_running,
-            plugin_installed,
-            plugin_path,
-            plugin_live: hosts.plugin_running,
-            cli_installed,
-            cli_path,
-            cli_live: hosts.agy_running,
         }
     }
 
@@ -1511,38 +1343,16 @@ pub struct SystemInfo {
     pub app_installed: bool,
     pub app_path: String,
     pub app_live: bool,
-    pub ide_installed: bool,
-    pub ide_path: String,
-    pub ide_live: bool,
-    pub plugin_installed: bool,
-    pub plugin_path: String,
-    pub plugin_live: bool,
-    pub cli_installed: bool,
-    pub cli_path: String,
-    pub cli_live: bool,
 }
 
 #[derive(Debug, Default)]
-struct HostCredentialSignals {
-    idx_target: Option<String>,
+struct AppCredentialSignals {
     idx_curr_email: Option<String>,
-    idx_app: Option<String>,
     idx_app_email: Option<String>,
-    idx_ide: Option<String>,
-    idx_ide_email: Option<String>,
-    idx_agy: Option<String>,
-    idx_agy_email: Option<String>,
-    idx_acp_email: Option<String>,
-    ide_sqlite_email: Option<String>,
-    ide_app_storage_email: Option<String>,
     keyring_resolved: Option<(Option<String>, String)>,
     standalone_resolved: Option<(Option<String>, String)>,
     app_storage_email: Option<String>,
     classic_sqlite_email: Option<String>,
-    cli_dir_exists: bool,
-    cli_exclusive_resolved: Option<(Option<String>, String)>,
-    cli_fallback_resolved: Option<(Option<String>, String)>,
-    acp_resolved: Option<(Option<String>, String)>,
 }
 
 #[cfg(test)]
@@ -1596,165 +1406,66 @@ mod tests {
             app_account: None,
             app_running: false,
             app_version: None,
-            ide_account: None,
-            ide_running: false,
-            ide_version: None,
-            plugin_account: None,
-            plugin_running: false,
-            agy_account: None,
-            agy_running: false,
         }
     }
 
     #[test]
-    fn app_v2_detects_account_when_last_target_was_ide_and_idx_app_is_none() {
+    fn app_falls_back_to_standalone_file_when_keyring_unavailable() {
         let mut status = empty_status();
         status.app_running = true;
         status.app_version = Some("2.35.2".to_string());
-        status.ide_running = true;
-        status.ide_version = Some("2.8.0".to_string());
-
-        AntigravityManager::apply_host_credential_signals(
+        AntigravityManager::apply_app_credential_signals(
             &mut status,
-            HostCredentialSignals {
-                idx_target: Some("ide".to_string()),
-                idx_ide: Some("id-c".to_string()),
-                idx_ide_email: Some("cunioson@gmail.com".to_string()),
-                ide_sqlite_email: Some("cunioson@gmail.com".to_string()),
-                keyring_resolved: Some((
-                    Some("id-c".to_string()),
-                    "cunioson@gmail.com".to_string(),
-                )),
-                app_storage_email: Some("cunioson@gmail.com".to_string()),
-                cli_dir_exists: true,
-                acp_resolved: Some((Some("id-p".to_string()), "galalnine@gmail.com".to_string())),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(status.app_account.as_deref(), Some("cunioson@gmail.com"));
-        assert_eq!(status.ide_account.as_deref(), Some("cunioson@gmail.com"));
-        assert_eq!(status.agy_account.as_deref(), Some("cunioson@gmail.com"));
-        assert_eq!(
-            status.plugin_account.as_deref(),
-            Some("galalnine@gmail.com")
-        );
-    }
-
-    #[test]
-    fn app_v2_keeps_own_account_when_ide_switches_elsewhere() {
-        let mut status = empty_status();
-        status.app_running = true;
-        status.app_version = Some("2.35.2".to_string());
-        status.ide_running = true;
-
-        AntigravityManager::apply_host_credential_signals(
-            &mut status,
-            HostCredentialSignals {
-                idx_target: Some("ide".to_string()),
-                idx_app: Some("id-a".to_string()),
-                idx_app_email: Some("app@gmail.com".to_string()),
-                idx_ide: Some("id-b".to_string()),
-                idx_ide_email: Some("ide@gmail.com".to_string()),
-                ide_sqlite_email: Some("ide@gmail.com".to_string()),
-                keyring_resolved: Some((Some("id-b".to_string()), "ide@gmail.com".to_string())),
-                app_storage_email: Some("app@gmail.com".to_string()),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(status.app_account.as_deref(), Some("app@gmail.com"));
-        assert_eq!(status.ide_account.as_deref(), Some("ide@gmail.com"));
-    }
-
-    #[test]
-    fn app_not_installed_is_not_polluted_by_ide_or_cli_keyring() {
-        let mut status = empty_status();
-        status.ide_running = true;
-        status.ide_version = Some("2.8.0".to_string());
-
-        AntigravityManager::apply_host_credential_signals(
-            &mut status,
-            HostCredentialSignals {
-                idx_target: Some("ide".to_string()),
-                idx_ide: Some("id-b".to_string()),
-                idx_ide_email: Some("ide@gmail.com".to_string()),
-                ide_sqlite_email: Some("ide@gmail.com".to_string()),
-                keyring_resolved: Some((Some("id-b".to_string()), "ide@gmail.com".to_string())),
-                cli_dir_exists: false,
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(status.app_account, None);
-        assert_eq!(status.ide_account.as_deref(), Some("ide@gmail.com"));
-        assert_eq!(status.agy_account, None);
-    }
-
-    #[test]
-    fn app_detects_external_native_login_even_when_idx_target_is_stale_ide() {
-        let mut status = empty_status();
-        status.app_running = true;
-        status.app_version = Some("2.35.2".to_string());
-
-        AntigravityManager::apply_host_credential_signals(
-            &mut status,
-            HostCredentialSignals {
-                idx_target: Some("ide".to_string()),
-                idx_ide: Some("id-b".to_string()),
-                idx_ide_email: Some("ide@gmail.com".to_string()),
-                ide_sqlite_email: Some("ide@gmail.com".to_string()),
-                keyring_resolved: Some((None, "external@gmail.com".to_string())),
-                app_storage_email: Some("external@gmail.com".to_string()),
-                ..Default::default()
-            },
-        );
-
-        assert_eq!(status.app_account.as_deref(), Some("external@gmail.com"));
-        assert_eq!(status.ide_account.as_deref(), Some("ide@gmail.com"));
-    }
-
-    #[test]
-    fn app_falls_back_to_standalone_file_or_app_storage_when_keyring_unavailable() {
-        let mut status = empty_status();
-        status.app_running = true;
-        status.app_version = Some("2.35.2".to_string());
-
-        AntigravityManager::apply_host_credential_signals(
-            &mut status,
-            HostCredentialSignals {
-                idx_target: Some("ide".to_string()),
+            AppCredentialSignals {
+                idx_curr_email: None,
+                idx_app_email: None,
                 keyring_resolved: None,
-                standalone_resolved: None,
-                app_storage_email: Some("fallback@gmail.com".to_string()),
-                ..Default::default()
+                standalone_resolved: Some((None, "fallback@gmail.com".to_string())),
+                app_storage_email: None,
+                classic_sqlite_email: None,
             },
         );
-
         assert_eq!(status.app_account.as_deref(), Some("fallback@gmail.com"));
     }
 
     #[test]
-    fn cli_prefers_exclusive_token_over_shared_keyring() {
+    fn app_detects_external_native_login_via_keyring() {
         let mut status = empty_status();
         status.app_running = true;
         status.app_version = Some("2.35.2".to_string());
-
-        AntigravityManager::apply_host_credential_signals(
+        AntigravityManager::apply_app_credential_signals(
             &mut status,
-            HostCredentialSignals {
-                idx_target: Some("classic".to_string()),
-                keyring_resolved: Some((Some("id-app".to_string()), "app@gmail.com".to_string())),
-                cli_dir_exists: true,
-                cli_exclusive_resolved: Some((
-                    Some("id-cli".to_string()),
-                    "cli@gmail.com".to_string(),
+            AppCredentialSignals {
+                idx_curr_email: None,
+                idx_app_email: None,
+                keyring_resolved: Some((
+                    Some("id-k".to_string()),
+                    "external@gmail.com".to_string(),
                 )),
-                ..Default::default()
+                standalone_resolved: None,
+                app_storage_email: None,
+                classic_sqlite_email: None,
             },
         );
+        assert_eq!(status.app_account.as_deref(), Some("external@gmail.com"));
+    }
 
-        assert_eq!(status.app_account.as_deref(), Some("app@gmail.com"));
-        assert_eq!(status.agy_account.as_deref(), Some("cli@gmail.com"));
+    #[test]
+    fn legacy_client_prefers_sqlite_over_keyring() {
+        let mut status = empty_status();
+        status.app_running = true;
+        status.app_version = Some("1.9.0".to_string());
+        AntigravityManager::apply_app_credential_signals(
+            &mut status,
+            AppCredentialSignals {
+                idx_curr_email: None,
+                idx_app_email: None,
+                keyring_resolved: Some((None, "keyring@gmail.com".to_string())),
+                standalone_resolved: None,
+                app_storage_email: None,
+                classic_sqlite_email: Some("sqlite@gmail.com".to_string()),
+            },
+        );
+        assert_eq!(status.app_account.as_deref(), Some("sqlite@gmail.com"));
     }
 }

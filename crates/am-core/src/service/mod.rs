@@ -335,12 +335,7 @@ impl CoreDaemonService {
                 return storage.list_full_accounts();
             }
             let hosts = crate::AntigravityManager::resolve_active_hosts_with_storage(&storage);
-            let emails = [
-                hosts.app_account,
-                hosts.ide_account,
-                hosts.plugin_account,
-                hosts.agy_account,
-            ];
+            let emails = [hosts.app_account];
             let mut active = Vec::new();
             // Unindexed legacy stores are discovered by list_full_accounts.
             if !storage.index_path().is_file() {

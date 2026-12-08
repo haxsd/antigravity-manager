@@ -421,31 +421,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
-
-    #[test]
-    fn standalone_agy_cli_matcher_excludes_embedded_app_helpers() {
-        // Gemini.app / Antigravity IDE 内嵌的 helper 不得误报为独立 CLI 运行中
-        assert!(!SwitchEngine::is_standalone_agy_cli_process(
-            "agy",
-            "/applications/gemini.app/contents/helpers/agy",
-            "/applications/gemini.app/contents/helpers/agy --hub --use_host_auth --host_bridge_url=http://127.0.0.1:62484"
-        ));
-        assert!(!SwitchEngine::is_standalone_agy_cli_process(
-            "agy",
-            "/applications/antigravity ide.app/contents/resources/bin/agy",
-            "agy --lsp"
-        ));
-
-        // 终端独立运行的 agy CLI 正常识别
-        assert!(SwitchEngine::is_standalone_agy_cli_process(
-            "agy",
-            "/usr/local/bin/agy",
-            "agy chat"
-        ));
-        assert!(SwitchEngine::is_standalone_agy_cli_process(
-            "agy.exe",
-            "c:\\users\\me\\bin\\agy.exe",
-            "agy.exe"
-        ));
-    }
 }
