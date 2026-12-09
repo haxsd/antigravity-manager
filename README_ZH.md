@@ -25,7 +25,7 @@
 | 每账号独立设备指纹 | ✅ |
 | 本地用量统计（只读客户端数据，零 MITM） | ✅ |
 | `am` 命令行工具 | ✅ |
-| No-TUN 透明代理启动器 | ✅ |
+| No-TUN 透明代理启动器（命令行 `am proxy`） | ✅ |
 | 内置更新（指向本仓库的发布通道） | ✅ |
 | Antigravity IDE / ACP 插件 / `agy` CLI 支持 | ❌ 已移除 |
 | CLI 状态栏、IDE 代理同步、shell hook | ❌ 已移除 |
@@ -110,7 +110,7 @@ cargo test --release -p am-core -p am-cli -p am-proxy -p am-local-usage
 | `crates/am-core` | 账号存储、OAuth、配额、切换引擎、设备指纹、配置、本地用量聚合 |
 | `crates/am-cli` | `am` 命令行（作为 sidecar 随包发布） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/`）+ React 18 前端（`ui/`） |
-| `crates/am-proxy` | 工具箱：No-TUN 透明代理与防更新启动器 |
+| `crates/am-proxy` | No-TUN 透明代理与防更新启动器（`am proxy`） |
 | `crates/am-local-usage` | 读取客户端本地会话数据（`~/.gemini/antigravity`） |
 
 ## 数据与隐私

@@ -25,7 +25,7 @@
 | Per-account device fingerprint isolation | ✅ |
 | Local usage analytics (reads client data, zero MITM) | ✅ |
 | `am` command line tool | ✅ |
-| No-TUN transparent proxy launcher | ✅ |
+| No-TUN transparent proxy launcher (CLI `am proxy`) | ✅ |
 | Built-in updater (our own release channel) | ✅ |
 | Antigravity IDE / ACP plugin / `agy` CLI support | ❌ removed |
 | CLI statusline, IDE proxy sync, shell hooks | ❌ removed |
@@ -111,7 +111,7 @@ cargo test --release -p am-core -p am-cli -p am-proxy -p am-local-usage
 | `crates/am-core` | account storage, OAuth, quota, switch engine, device fingerprint, config, local usage aggregation |
 | `crates/am-cli` | the `am` command line tool (shipped as a sidecar) |
 | `crates/am-gui` | Tauri v2 shell (`src-tauri/`) + React 18 UI (`ui/`) |
-| `crates/am-proxy` | toolbox: No-TUN transparent proxy and update-proof launcher |
+| `crates/am-proxy` | No-TUN transparent proxy and update-proof launcher (`am proxy`) |
 | `crates/am-local-usage` | reads local client session data (`~/.gemini/antigravity`) |
 
 ## Data & privacy
