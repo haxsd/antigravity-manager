@@ -11,7 +11,7 @@
 | `crates/am-core` | 账号存储、OAuth、配额、切换引擎、设备指纹、配置、本地用量聚合 |
 | `crates/am-cli` | `am` 管理命令行（发布包随附同一二进制） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/src`）+ React 18 前端（`ui/`） |
-| `crates/am-proxy` | Toolbox：No-TUN 透明代理与防更新启动器 |
+| `crates/am-proxy` | No-TUN 透明代理与防更新启动器（仅 `am proxy` CLI 使用，GUI 无入口） |
 | `crates/am-local-usage` | 读取 Antigravity 客户端本地会话数据（`~/.gemini/antigravity`） |
 
 ## 纪律

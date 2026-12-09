@@ -1,8 +1,8 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { LayoutDashboard, Users, BarChart3, Wrench, Settings } from 'lucide-react';
+import { LayoutDashboard, Users, BarChart3, Settings } from 'lucide-react';
 import { tUi } from '../../i18n/ui';
 
-export type TabId = 'dashboard' | 'accounts' | 'stats' | 'toolbox' | 'settings';
+export type TabId = 'dashboard' | 'accounts' | 'stats' | 'settings';
 
 interface NavMenuProps {
   currentTab: TabId;
@@ -27,12 +27,7 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
       label: tUi(lang, 'nav_stats'),
       icon: BarChart3,
     },
-    {
-      id: 'toolbox' as TabId,
-      label: tUi(lang, 'nav_toolbox'),
-      icon: Wrench,
-    },
-    {
+        {
       id: 'settings' as TabId,
       label: tUi(lang, 'nav_settings'),
       icon: Settings,

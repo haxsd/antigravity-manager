@@ -696,77 +696,7 @@ export const api = {
     return invokeTauri<void>('sync_ui_preferences', prefs);
   },
 
-  // 25. 免 TUN 代理与工具箱接口
-  async proxyDetectNodes(): Promise<ProxyNode[]> {
-    if (!isTauri()) {
-      return [
-        {
-          name: 'Clash / Mihomo (Mock)',
-          host: '127.0.0.1',
-          port: 7890,
-          protocol: 'http',
-          latency_ms: 12,
-          source: 'auto_detected',
-        },
-      ];
-    }
-    return invokeTauri<ProxyNode[]>('proxy_detect_nodes');
-  },
-
-  async proxyGetStatus(): Promise<ProxyStatus> {
-    if (!isTauri()) {
-      return { running: false, local_addr: null, upstream: null };
-    }
-    return invokeTauri<ProxyStatus>('proxy_get_status');
-  },
-
-  async proxyStartOrSwitch(node: ProxyNode | null, port?: number): Promise<ProxyStatus> {
-    if (!isTauri()) {
-      return { running: true, local_addr: `http://127.0.0.1:${port ?? 17890}`, upstream: node };
-    }
-    return invokeTauri<ProxyStatus>('proxy_start_or_switch', { node, port: port ?? null });
-  },
-
-  async proxyStop(): Promise<ProxyStatus> {
-    if (!isTauri()) {
-      return { running: false, local_addr: null, upstream: null };
-    }
-    return invokeTauri<ProxyStatus>('proxy_stop');
-  },
-
-  async proxyLaunchApp(target: 'app', proxyUrl?: string): Promise<number> {
-    if (!isTauri()) return 0;
-    return invokeTauri<number>('proxy_launch_app', { target, proxyUrl: proxyUrl ?? null });
-  },
-
-  async proxyCreateMacosWrapper(target: 'app', proxyUrl?: string): Promise<string> {
-    if (!isTauri()) return '~/Desktop/Antigravity (No-TUN).app';
-    return invokeTauri<string>('proxy_create_macos_wrapper', { target, proxyUrl: proxyUrl ?? null });
-  },
-
-  async proxyRemoveMacosWrapper(target: 'app'): Promise<boolean> {
-    if (!isTauri()) return true;
-    return invokeTauri<boolean>('proxy_remove_macos_wrapper', { target });
-  },
-
-  async proxyGetIntegrations(): Promise<ProxyIntegrations> {
-    if (!isTauri()) {
-      return { app_wrapper: false };
-    }
-    return invokeTauri<ProxyIntegrations>('proxy_get_integrations');
-  },
-
-  async proxyRuntimeStatus(): Promise<Record<string, { running: boolean; proxy_active: boolean; proxy_url?: string | null }>> {
-    if (!isTauri()) return {};
-    return invokeTauri<Record<string, { running: boolean; proxy_active: boolean; proxy_url?: string | null }>>('proxy_runtime_status');
-  },
-
-  async proxySetAutoNoTun(enabled: boolean, proxyUrl?: string | null): Promise<void> {
-    if (!isTauri()) return;
-    return invokeTauri<void>('proxy_set_auto_no_tun', { enabled, proxyUrl: proxyUrl ?? null });
-  },
-
-  // 26. 多语言本地化（零 ASAR 侵入）
+  // 25. 多语言本地化（零 ASAR 侵入）
   async localizeListLocales(): Promise<LocaleOption[]> {
     if (!isTauri()) {
       return [
@@ -808,23 +738,3 @@ export interface LocalizeStatus {
   locales_dir: string;
 }
 
-export interface ProxyIntegrations {
-  app_wrapper: boolean;
-}
-
-export interface ProxyNode {
-  name: string;
-  host: string;
-  port: number;
-  protocol: 'http' | 'socks5';
-  username?: string | null;
-  password?: string | null;
-  latency_ms?: number | null;
-  source: 'system' | 'auto_detected' | 'custom';
-}
-
-export interface ProxyStatus {
-  running: boolean;
-  local_addr: string | null;
-  upstream: ProxyNode | null;
-}

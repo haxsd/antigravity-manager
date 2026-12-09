@@ -71,11 +71,6 @@ async fn get_accounts(state: tauri::State<'_, AntigravityManager>) -> Result<Vec
         .map_err(|e| e.to_string())
 }
 
-static AUTO_NO_TUN_ON_SWITCH: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static PREFERRED_PROXY_URL: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-    std::sync::OnceLock::new();
-
 #[tauri::command]
 async fn switch_account(
     app: tauri::AppHandle,
@@ -84,33 +79,10 @@ async fn switch_account(
     restart: Option<bool>,
 ) -> Result<Account, String> {
     let should_restart = restart.unwrap_or(false);
-    let auto_no_tun =
-        should_restart && AUTO_NO_TUN_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed);
-
     let switched = state
-        .switch_account_with_refresh(&account, should_restart && !auto_no_tun)
+        .switch_account_with_refresh(&account, should_restart)
         .await
         .map_err(|e| e.to_string())?;
-
-    if auto_no_tun {
-        let preferred = PREFERRED_PROXY_URL
-            .get_or_init(|| std::sync::Mutex::new(None))
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        let proxy_url = match preferred.filter(|s| !s.trim().is_empty()) {
-            Some(u) => Some(u),
-            None => am_core::am_proxy::detect_local_proxies()
-                .await
-                .into_iter()
-                .next()
-                .map(|n| n.to_url()),
-        };
-        if let Some(url) = proxy_url {
-            let target_app = am_core::am_proxy::TargetApp::AntigravityApp;
-            let _ = am_core::am_proxy::launch_with_proxy(target_app, &url, &[]);
-        }
-    }
 
     let _ = app.emit("tray://accounts-changed", ());
     Ok(switched)
@@ -594,189 +566,6 @@ fn skip_update_version(
     controller.skip_version(&app, &version)
 }
 
-#[derive(serde::Serialize)]
-struct ProxyStatusPayload {
-    running: bool,
-    local_addr: Option<String>,
-    upstream: Option<am_core::am_proxy::ProxyNode>,
-}
-
-struct ProxyState(tokio::sync::Mutex<Option<am_core::am_proxy::RelayServer>>);
-
-#[tauri::command]
-async fn proxy_detect_nodes() -> Vec<am_core::am_proxy::ProxyNode> {
-    am_core::am_proxy::detect_local_proxies().await
-}
-
-#[tauri::command]
-async fn proxy_get_status(
-    state: tauri::State<'_, ProxyState>,
-) -> Result<ProxyStatusPayload, String> {
-    let guard = state.0.lock().await;
-    if let Some(relay) = guard.as_ref() {
-        Ok(ProxyStatusPayload {
-            running: true,
-            local_addr: Some(relay.local_http_url()),
-            upstream: relay.current_upstream().await,
-        })
-    } else {
-        Ok(ProxyStatusPayload {
-            running: false,
-            local_addr: None,
-            upstream: None,
-        })
-    }
-}
-
-#[tauri::command]
-async fn proxy_start_or_switch(
-    state: tauri::State<'_, ProxyState>,
-    node: Option<am_core::am_proxy::ProxyNode>,
-    port: Option<u16>,
-) -> Result<ProxyStatusPayload, String> {
-    let mut guard = state.0.lock().await;
-    if let Some(relay) = guard.as_ref() {
-        relay.switch_upstream(node).await;
-        return Ok(ProxyStatusPayload {
-            running: true,
-            local_addr: Some(relay.local_http_url()),
-            upstream: relay.current_upstream().await,
-        });
-    }
-    let bind_port = port.unwrap_or(am_core::am_proxy::DEFAULT_RELAY_PORT);
-    let bind_addr = format!("127.0.0.1:{}", bind_port);
-    let relay = am_core::am_proxy::RelayServer::start(&bind_addr, node)
-        .await
-        .map_err(|e| e.to_string())?;
-    let payload = ProxyStatusPayload {
-        running: true,
-        local_addr: Some(relay.local_http_url()),
-        upstream: relay.current_upstream().await,
-    };
-    *guard = Some(relay);
-    Ok(payload)
-}
-
-#[tauri::command]
-async fn proxy_stop(state: tauri::State<'_, ProxyState>) -> Result<ProxyStatusPayload, String> {
-    let mut guard = state.0.lock().await;
-    if let Some(relay) = guard.take() {
-        relay.shutdown();
-    }
-    Ok(ProxyStatusPayload {
-        running: false,
-        local_addr: None,
-        upstream: None,
-    })
-}
-
-#[tauri::command]
-async fn proxy_launch_app(
-    state: tauri::State<'_, ProxyState>,
-    target: String,
-    proxy_url: Option<String>,
-) -> Result<u32, String> {
-    let resolved_url = match proxy_url.filter(|s| !s.trim().is_empty()) {
-        Some(u) => u,
-        None => {
-            let guard = state.0.lock().await;
-            guard
-                .as_ref()
-                .map(|r| r.local_http_url())
-                .ok_or_else(|| "请先选择一个本机代理出口".to_string())?
-        }
-    };
-    let target_app = match target.as_str() {
-        "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        other => return Err(format!("未知目标应用: {}", other)),
-    };
-    tokio::task::spawn_blocking(move || {
-        am_core::am_proxy::launch_with_proxy(target_app, &resolved_url, &[])
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("Task join error: {}", e))?
-}
-
-#[tauri::command]
-async fn proxy_create_macos_wrapper(
-    state: tauri::State<'_, ProxyState>,
-    target: String,
-    proxy_url: Option<String>,
-) -> Result<String, String> {
-    let resolved_url = match proxy_url.filter(|s| !s.trim().is_empty()) {
-        Some(u) => u,
-        None => {
-            let guard = state.0.lock().await;
-            guard
-                .as_ref()
-                .map(|r| r.local_http_url())
-                .ok_or_else(|| "请先选择一个本机代理出口".to_string())?
-        }
-    };
-    let target_app = match target.as_str() {
-        "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        other => return Err(format!("不支持的目标: {}", other)),
-    };
-    let path = tokio::task::spawn_blocking(move || {
-        am_core::am_proxy::platform::create_desktop_shortcut(target_app, &resolved_url)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("Task join error: {}", e))??;
-    Ok(path.display().to_string())
-}
-
-#[derive(serde::Serialize)]
-struct ProxyIntegrationsPayload {
-    app_wrapper: bool,
-    auto_no_tun_on_switch: bool,
-}
-
-#[tauri::command]
-async fn proxy_get_integrations() -> ProxyIntegrationsPayload {
-    let app_wrapper = am_core::am_proxy::platform::is_desktop_shortcut_installed(
-        am_core::am_proxy::TargetApp::AntigravityApp,
-    );
-
-    ProxyIntegrationsPayload {
-        app_wrapper,
-        auto_no_tun_on_switch: AUTO_NO_TUN_ON_SWITCH.load(std::sync::atomic::Ordering::Relaxed),
-    }
-}
-
-#[tauri::command]
-async fn proxy_set_auto_no_tun(enabled: bool, proxy_url: Option<String>) {
-    AUTO_NO_TUN_ON_SWITCH.store(enabled, std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut guard) = PREFERRED_PROXY_URL
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-    {
-        *guard = proxy_url.filter(|s| !s.trim().is_empty());
-    }
-}
-
-#[tauri::command]
-async fn proxy_runtime_status(
-) -> std::collections::HashMap<String, am_core::am_proxy::AppRuntimeStatus> {
-    tokio::task::spawn_blocking(|| {
-        use am_core::am_proxy::{runtime_statuses, TargetApp};
-        let [app] = runtime_statuses([TargetApp::AntigravityApp]);
-        std::collections::HashMap::from([("antigravity".to_owned(), app)])
-    })
-    .await
-    .unwrap_or_default()
-}
-
-#[tauri::command]
-async fn proxy_remove_macos_wrapper(target: String) -> Result<bool, String> {
-    let target_app = match target.as_str() {
-        "app" => am_core::am_proxy::TargetApp::AntigravityApp,
-        other => return Err(format!("不支持的目标: {}", other)),
-    };
-    am_core::am_proxy::platform::remove_desktop_shortcut(target_app).map_err(|e| e.to_string())
-}
-
 /// 兼容旧命令：一次性下载、验签、安装并重启更新
 #[tauri::command]
 async fn install_update(
@@ -871,7 +660,6 @@ pub fn run() {
         .manage(manager)
         .manage(DaemonWakeup(daemon_wakeup))
         .manage(UpdateController::new())
-        .manage(ProxyState(tokio::sync::Mutex::new(None)))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -951,16 +739,6 @@ pub fn run() {
             dismiss_update_banner,
             skip_update_version,
             install_update,
-            proxy_detect_nodes,
-            proxy_get_status,
-            proxy_runtime_status,
-            proxy_set_auto_no_tun,
-            proxy_start_or_switch,
-            proxy_stop,
-            proxy_launch_app,
-            proxy_create_macos_wrapper,
-            proxy_remove_macos_wrapper,
-            proxy_get_integrations,
         ])
         .build(tauri::generate_context!())
         .expect("error while building antigravity manager application");

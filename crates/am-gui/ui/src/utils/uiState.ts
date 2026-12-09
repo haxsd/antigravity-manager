@@ -1,4 +1,4 @@
-﻿import { api, HostTarget, UiStateConfig } from '../api';
+import { api, HostTarget, UiStateConfig } from '../api';
 import type { TabId } from '../components/navbar/NavMenu';
 
 export type DashboardPickStrategy = 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used';
@@ -6,7 +6,7 @@ export type DashboardPoolPreference = 'balanced' | 'claude' | 'gemini';
 export type AccountsSortMode = 'health_default' | 'name_asc' | 'tier_desc' | 'custom';
 export type AccountsViewMode = 'table' | 'card';
 
-export const VALID_TABS: readonly TabId[] = ['dashboard', 'accounts', 'stats', 'toolbox', 'settings'];
+export const VALID_TABS: readonly TabId[] = ['dashboard', 'accounts', 'stats', 'settings'];
 const VALID_HOSTS: readonly HostTarget[] = ['app'];
 const VALID_PICK_STRATEGIES: readonly DashboardPickStrategy[] = [
   'max-quota',

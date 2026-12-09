@@ -5,6 +5,21 @@
 
 ---
 
+## v1.0.2 (2026-12-09)
+
+### 中文
+
+- **移除**：工具箱整页（导航由 5 个页签减为 4 个）。其中「免 TUN 代理」与「文件工具与危险操作」两块功能在 GUI 中下线，替代方式分别是系统/Clash TUN 代理与 `am proxy`、`am toolbox` 命令。
+- **移除**：仅为该页服务的 10 个 Tauri 命令、代理 API 封装与 12 个语言包中 81 条工具箱文案。
+- **变更**：切号时不再有「自动免 TUN 启动」隐式分支，切号只走一条路径。
+- **保留**：`am proxy detect/relay/launch` 与 `am-proxy` crate，命令行仍可让客户端单独走代理。
+
+### English
+
+- **Removed**: the whole Toolbox page (nav tabs go from 5 to 4). Its "no-TUN proxy" and "file tools" blocks are gone from the GUI; use a system/Clash TUN proxy, or `am proxy` / `am toolbox` from the terminal instead.
+- **Removed**: the 10 Tauri commands, proxy API wrappers and 81 toolbox strings across 12 locale packs that only served that page.
+- **Changed**: account switching no longer has an implicit "auto no-TUN launch" branch — a single switch path remains.
+- **Kept**: `am proxy detect/relay/launch` and the `am-proxy` crate, so the client can still be launched through a proxy from the CLI.
 ## v1.0.1 (2026-12-09)
 
 ### 中文
