@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Settings2,
   Terminal,
@@ -9,14 +9,10 @@ import {
   Check,
   AppWindow,
   Github,
-  Heart,
-  X,
-  Coffee,
   ExternalLink,
   Copy,
   User,
   MessageCircle,
-  Send,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react';
@@ -59,7 +55,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [updateSnapshot, setUpdateSnapshot] = useState<UpdateSnapshot | null>(null);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
-  const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [appVersion, setAppVersion] = useState(APP_VERSION_FALLBACK);
 
   // 通用偏好状态
@@ -228,15 +223,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
       unlisten?.();
     };
   }, []);
-
-  useEffect(() => {
-    if (!supportModalOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSupportModalOpen(false);
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [supportModalOpen]);
 
   // 当用户调节设置时，自动持久化写回 config.json
   const persistConfig = useCallback(async (overrides?: {
@@ -954,9 +940,9 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </div>
               </div>
 
-              {/* 5 列作者与社区信息网格 (对齐主分支) */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 w-full max-w-4xl">
-                {/* 1. 作者 */}
+              {/* 维护者 / 源码 / 反馈 */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full max-w-4xl">
+                {/* 1. 维护者 */}
                 <div className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 flex flex-col items-center text-center gap-2">
                   <div className="p-2.5 bg-blue-50 dark:bg-blue-500/10 rounded-xl">
                     <User className="w-4 h-4 text-blue-500" />
@@ -965,54 +951,18 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     <div className="text-[9.5px] text-gray-400 uppercase tracking-wider font-semibold">
                       {tUi(lang, 'settings_author')}
                     </div>
-                    <div className="text-xs font-bold text-gray-900 dark:text-zinc-100 mt-0.5">Ctrler</div>
+                    <div className="text-xs font-bold text-gray-900 dark:text-zinc-100 mt-0.5">haxsd</div>
                   </div>
                 </div>
 
-                {/* 2. 微信公众号 */}
-                <div className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 flex flex-col items-center text-center gap-2">
-                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl">
-                    <MessageCircle className="w-4 h-4 text-emerald-500" />
-                  </div>
-                  <div>
-                    <div className="text-[9.5px] text-gray-400 uppercase tracking-wider font-semibold">
-                      {tUi(lang, 'settings_wechat')}
-                    </div>
-                    <div className="text-xs font-bold text-gray-900 dark:text-zinc-100 mt-0.5">Ctrler</div>
-                  </div>
-                </div>
-
-                {/* 3. Telegram 频道 */}
+                {/* 2. 开源地址 */}
                 <a
-                  href="https://t.me/AntigravityManager"
+                  href="https://github.com/haxsd/antigravity-manager"
                   target="_blank"
                   rel="noreferrer"
                   onClick={(e) => {
                     e.preventDefault();
-                    void api.openExternalUrl('https://t.me/AntigravityManager');
-                  }}
-                  className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-sky-300/60 dark:hover:border-sky-500/30 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
-                >
-                  <div className="p-2.5 bg-sky-50 dark:bg-sky-500/10 rounded-xl group-hover:scale-105 transition-transform">
-                    <Send className="w-4 h-4 text-sky-500" />
-                  </div>
-                  <div>
-                    <div className="text-[9.5px] text-gray-400 uppercase tracking-wider font-semibold">Telegram</div>
-                    <div className="text-xs font-bold text-sky-600 dark:text-sky-400 mt-0.5 flex items-center gap-0.5 justify-center">
-                      <span>{tUi(lang, 'settings_channel')}</span>
-                      <ExternalLink className="w-2.5 h-2.5" />
-                    </div>
-                  </div>
-                </a>
-
-                {/* 4. 开源地址 */}
-                <a
-                  href="https://github.com/lbjlaq/Antigravity-Manager"
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    void api.openExternalUrl('https://github.com/lbjlaq/Antigravity-Manager');
+                    void api.openExternalUrl('https://github.com/haxsd/antigravity-manager');
                   }}
                   className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-gray-400/60 dark:hover:border-white/20 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
                 >
@@ -1030,23 +980,30 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   </div>
                 </a>
 
-                {/* 5. 赞助支持 */}
-                <div
-                  onClick={() => setSupportModalOpen(true)}
-                  className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-pink-300/70 dark:hover:border-pink-500/40 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
+                {/* 3. 问题反馈 */}
+                <a
+                  href="https://github.com/haxsd/antigravity-manager/issues"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void api.openExternalUrl('https://github.com/haxsd/antigravity-manager/issues');
+                  }}
+                  className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-emerald-300/70 dark:hover:border-emerald-500/40 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
                 >
-                  <div className="p-2.5 bg-pink-50 dark:bg-pink-500/10 rounded-xl group-hover:scale-105 transition-transform">
-                    <Heart className="w-4 h-4 text-pink-500 fill-pink-500" />
+                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl group-hover:scale-105 transition-transform">
+                    <MessageCircle className="w-4 h-4 text-emerald-500" />
                   </div>
                   <div>
                     <div className="text-[9.5px] text-gray-400 uppercase tracking-wider font-semibold">
-                      {tUi(lang, 'settings_support')}
+                      {tUi(lang, 'settings_issues')}
                     </div>
-                    <div className="text-xs font-bold text-pink-600 dark:text-pink-400 mt-0.5">
-                      {tUi(lang, 'settings_sponsor_author')}
+                    <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 flex items-center gap-0.5 justify-center">
+                      <span>{tUi(lang, 'settings_open_issue')}</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
                     </div>
                   </div>
-                </div>
+                </a>
               </div>
 
               {/* 技术栈徽章 + 自动检查与两阶段热更新控制台 */}
@@ -1219,99 +1176,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               </div>
             </div>
 
-            {/* 赞助弹窗 */}
-            {supportModalOpen && (
-              <div
-                className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
-                onClick={() => setSupportModalOpen(false)}
-              >
-                <div
-                  className="relative w-full max-w-xl bg-white dark:bg-[#16171b] border border-gray-200/80 dark:border-white/10 rounded-3xl p-6 md:p-8 shadow-2xl flex flex-col items-center text-center gap-5 animate-in zoom-in-95 duration-200"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    onClick={() => setSupportModalOpen(false)}
-                    className="absolute top-5 right-5 p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-white/10 text-gray-400 hover:text-gray-600 dark:hover:text-zinc-200 transition-colors cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-
-                  <div className="w-14 h-14 bg-pink-50 dark:bg-pink-900/20 rounded-2xl flex items-center justify-center shadow-xs">
-                    <Coffee className="w-7 h-7 text-pink-500" />
-                  </div>
-
-                  <div>
-                    <h3 className="text-xl font-black text-gray-900 dark:text-zinc-100 mb-1.5">
-                      {tUi(lang, 'settings_sponsor_title')}
-                    </h3>
-                    <p className="text-xs text-gray-500 dark:text-zinc-400 max-w-md leading-relaxed mx-auto">
-                      {tUi(lang, 'settings_sponsor_desc')}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 w-full">
-                    <div className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-gray-50 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5">
-                      <div className="w-full aspect-square relative bg-white rounded-xl overflow-hidden shadow-xs border border-gray-100 flex items-center justify-center p-1">
-                        <img src="/images/donate/alipay.png" alt="Alipay" className="w-full h-full object-contain" />
-                      </div>
-                      <span className="text-xs font-bold text-gray-700 dark:text-zinc-200">
-                        {tUi(lang, 'settings_alipay')}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-gray-50 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5">
-                      <div className="w-full aspect-square relative bg-white rounded-xl overflow-hidden shadow-xs border border-gray-100 flex items-center justify-center p-1">
-                        <img src="/images/donate/wechat.png" alt="WeChat" className="w-full h-full object-contain" />
-                      </div>
-                      <span className="text-xs font-bold text-gray-700 dark:text-zinc-200">
-                        {tUi(lang, 'settings_wechat_pay')}
-                      </span>
-                    </div>
-
-                    <a
-                      href="https://www.buymeacoffee.com/Ctrler"
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void api.openExternalUrl('https://www.buymeacoffee.com/Ctrler');
-                      }}
-                      className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-gray-50 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 hover:border-amber-300/70 dark:hover:border-amber-500/40 transition-colors cursor-pointer group"
-                    >
-                      <div className="w-full aspect-square relative bg-white rounded-xl overflow-hidden shadow-xs border border-gray-100 flex items-center justify-center p-1">
-                        <img src="/images/donate/coffee.png" alt="Buy Me A Coffee" className="w-full h-full object-contain" />
-                      </div>
-                      <span className="text-xs font-bold text-gray-700 dark:text-zinc-200 group-hover:text-amber-600 dark:group-hover:text-amber-400 flex items-center gap-1 transition-colors">
-                        <span>Buy Me a Coffee</span>
-                        <ExternalLink className="w-2.5 h-2.5 opacity-70" />
-                      </span>
-                    </a>
-                  </div>
-
-                  <div className="flex items-center gap-3 w-full justify-center pt-1">
-                    <a
-                      href="https://github.com/sponsors/lbjlaq"
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void api.openExternalUrl('https://github.com/sponsors/lbjlaq');
-                      }}
-                      className="px-5 py-2 rounded-xl bg-pink-500 hover:bg-pink-600 text-white font-semibold text-xs transition-colors shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <span>GitHub Sponsors ❤️</span>
-                      <ExternalLink className="w-3 h-3 opacity-85" />
-                    </a>
-                    <button
-                      onClick={() => setSupportModalOpen(false)}
-                      className="px-6 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.06] dark:hover:bg-white/10 text-gray-700 dark:text-zinc-200 font-semibold text-xs transition-colors cursor-pointer"
-                    >
-                      {tUi(lang, 'settings_close')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
       </section>

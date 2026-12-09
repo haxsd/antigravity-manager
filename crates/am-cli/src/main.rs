@@ -52,11 +52,11 @@ enum Commands {
         json: bool,
     },
 
-    /// 👤 Show currently active accounts across all host targets (alias: whoami)
+    /// 👤 Show the currently active account of the Antigravity desktop client (alias: whoami)
     #[command(alias = "whoami")]
     Current,
 
-    /// ⚡ Switch active account for a SPECIFIC target host (alias: use)
+    /// ⚡ Switch the active account used by the Antigravity desktop client (alias: use)
     #[command(alias = "use")]
     Switch {
         /// Target account ID, email, or prefix (optional if --auto is specified)
@@ -141,7 +141,7 @@ enum Commands {
     /// 🔍 Inspect active Hub client fingerprint and local/remote alignment
     Fingerprint,
 
-    /// 📊 View local token usage & activity statistics across 4 hosts (Zero-Proxy Local DB)
+    /// 📊 View local token usage & activity statistics (Zero-Proxy Local DB)
     Stats {
         /// Report source: existing analytics (legacy), or read-only recorded usage (local)
         #[arg(long, value_enum, default_value = "legacy")]
@@ -167,7 +167,7 @@ enum Commands {
     /// 💬 Inspect active conversation context window, token breakdown & health
     Context,
 
-    /// ⚡ Realtime live telemetry & TPS monitor for active host application
+    /// ⚡ Realtime live telemetry & TPS monitor for the Antigravity client
     Watch {
         /// Polling interval in seconds (default: 2)
         #[arg(short, long, default_value = "2")]
@@ -264,10 +264,10 @@ enum Commands {
         auto_check: Option<String>,
     },
 
-    /// 🩺 Inspect system diagnostics and host installation status
+    /// 🩺 Inspect system diagnostics and client installation status
     Doctor,
 
-    /// 🛡️ No-TUN transparent proxy & update-proof launcher (detect, relay, launch, hook)
+    /// 🛡️ No-TUN transparent proxy & update-proof launcher (detect, relay, launch)
     Proxy {
         #[command(subcommand)]
         action: ProxyAction,

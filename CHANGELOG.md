@@ -5,6 +5,20 @@
 
 ---
 
+## v1.0.1 (2026-12-09)
+
+### 中文
+
+- **文档**：`README.md` / `README_ZH.md` 全面重写，只描述桌面客户端分叉的真实能力、Windows 安装、自建更新通道、源码构建与许可；移除上游的下载徽章、Telegram、赞助与 Showcase 链接。
+- **关于页**：改为指向本仓库（源码 / 问题反馈），删除上游作者赞赏码、Telegram 频道与 GitHub Sponsors 入口。
+- **CLI**：修正 `am --help` 中残留的「4 hosts / target host / hook」措辞。
+
+### English
+
+- **Docs**: rewrote `README.md` / `README_ZH.md` to describe only this desktop-client-only fork — real features, Windows install, the fork's own update channel, source build and licensing; removed upstream download badges, Telegram, sponsor and showcase links.
+- **About page**: now points at this repository (source / issues); removed the upstream donation QR codes, Telegram channel and GitHub Sponsors entry.
+- **CLI**: fixed leftover "4 hosts / target host / hook" wording in `am --help`.
+
 ## v1.0.0 (未发布 · 精简分叉)
 
 ### 中文

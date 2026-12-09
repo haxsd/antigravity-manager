@@ -1,6 +1,6 @@
 [package]
 name = "am-gui"
-version = "1.0.0"
+version = "1.0.1"
 description = "Antigravity Manager Lightweight GUI"
 authors = ["Antigravity Team"]
 edition = "2021"
