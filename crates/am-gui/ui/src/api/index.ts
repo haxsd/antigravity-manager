@@ -696,45 +696,4 @@ export const api = {
     return invokeTauri<void>('sync_ui_preferences', prefs);
   },
 
-  // 25. 多语言本地化（零 ASAR 侵入）
-  async localizeListLocales(): Promise<LocaleOption[]> {
-    if (!isTauri()) {
-      return [
-        { code: 'zh-cn', label: '简体中文', native_label: '简体中文 (中国大陆)' },
-        { code: 'zh-tw', label: '繁體中文', native_label: '繁體中文 (台灣)' },
-        { code: 'ja', label: '日语', native_label: '日本語' },
-        { code: 'ko', label: '韩语', native_label: '한국어' },
-        { code: 'en', label: 'English (原版)', native_label: 'English (Default)' },
-      ];
-    }
-    return invokeTauri<LocaleOption[]>('localize_list_locales');
-  },
-
-  async localizeGetStatus(): Promise<LocalizeStatus> {
-    if (!isTauri()) return { ide_locale: null, app_locale: null, locales_dir: '~/.antigravity_tools/locales' };
-    return invokeTauri<LocalizeStatus>('localize_get_status');
-  },
-
-  async localizeSetIdeLocale(locale: string): Promise<LocalizeStatus> {
-    if (!isTauri()) return { ide_locale: locale === 'en' ? null : locale, app_locale: null, locales_dir: '' };
-    return invokeTauri<LocalizeStatus>('localize_set_ide_locale', { locale });
-  },
-
-  async localizeSetAppLocale(locale: string): Promise<LocalizeStatus> {
-    if (!isTauri()) return { ide_locale: null, app_locale: locale === 'en' ? null : locale, locales_dir: '' };
-    return invokeTauri<LocalizeStatus>('localize_set_app_locale', { locale });
-  },
 };
-
-export interface LocaleOption {
-  code: string;
-  label: string;
-  native_label: string;
-}
-
-export interface LocalizeStatus {
-  ide_locale: string | null;
-  app_locale: string | null;
-  locales_dir: string;
-}
-

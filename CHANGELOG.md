@@ -5,6 +5,17 @@
 
 ---
 
+## v1.0.3 (2026-12-09)
+
+### 中文
+
+- **移除**：`api` 层残留的 IDE 时代本地化接口（`localizeListLocales` / `localizeGetStatus` / `localizeSetIdeLocale` / `localizeSetAppLocale`）与 `LocaleOption`、`LocalizeStatus` 两个类型。
+- 这些接口对应的 Tauri 命令在裁剪 IDE 宿主时已删除，前端调用必然报「命令不存在」，属于不可用的死代码；无界面调用方。
+
+### English
+
+- **Removed**: the IDE-era localization helpers left in the API layer (`localizeListLocales` / `localizeGetStatus` / `localizeSetIdeLocale` / `localizeSetAppLocale`) plus the `LocaleOption` and `LocalizeStatus` types.
+- Their Tauri commands were already deleted with the IDE host, so any call was bound to fail with "command not found"; nothing in the UI used them.
 ## v1.0.2 (2026-12-09)
 
 ### 中文
