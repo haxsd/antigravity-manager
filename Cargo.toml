@@ -4,6 +4,7 @@ members = [
     "crates/am-core",
     "crates/am-local-usage",
     "crates/am-cli",
+    "crates/am-bridge",
     "crates/am-gui/src-tauri",
 ]
 resolver = "2"

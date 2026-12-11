@@ -148,6 +148,100 @@ export interface AppConfig {
   tray?: TrayConfig;
   ui_state?: UiStateConfig;
   update?: UpdateConfig;
+  bridge?: BridgeConfig;
+}
+
+export type BridgeSecurityProfile = 'readonly' | 'standard' | 'power';
+
+/** 远程 MCP 桥接配置（持久化于 config.json 的 bridge 字段） */
+export interface BridgeConfig {
+  enabled: boolean;
+  port: number;
+  workspace_root?: string | null;
+  security_profile: BridgeSecurityProfile | string;
+  writes_paused: boolean;
+  auto_start_with_app: boolean;
+  auto_tunnel_funnel: boolean;
+  public_url_override?: string | null;
+}
+
+export interface BridgeStatus {
+  running: boolean;
+  port: number;
+  workspace_root?: string | null;
+  security_profile: string;
+  writes_paused: boolean;
+  tool_count: number;
+  public_base_url?: string | null;
+  mcp_endpoint?: string | null;
+  active_grants: number;
+  error?: string | null;
+}
+
+export interface BridgePairingCode {
+  code: string;
+  expires_at: number;
+}
+
+export interface BridgeOAuthGrant {
+  family_id: string;
+  client_id: string;
+  client_name: string;
+  redirect_host: string;
+  alias?: string | null;
+  created_at: number;
+  last_seen_at: number;
+}
+
+export interface BridgeAuditEntry {
+  id: number;
+  ts: number;
+  tool_name: string;
+  summary: string;
+  ok: boolean;
+  duration_ms: number;
+}
+
+export interface BridgeCheckpointSummary {
+  id: string;
+  action: string;
+  rel_path: string;
+  existed: boolean;
+  original_size: number;
+  created_at: number;
+}
+
+export interface BridgeCheckpointDiff {
+  id: string;
+  rel_path: string;
+  action: string;
+  before?: string | null;
+  after?: string | null;
+  diff: string;
+  truncated?: boolean;
+}
+
+export interface BridgeTunnelStatus {
+  installed: boolean;
+  backend_state: string;
+  dns_name?: string | null;
+  public_url?: string | null;
+  funnel_active: boolean;
+  funnel_target?: string | null;
+}
+
+export interface BridgeEnableFunnelResult {
+  ok: boolean;
+  activation_url?: string | null;
+  message: string;
+  status: BridgeTunnelStatus;
+}
+
+export interface BridgePublicProbeResult {
+  reachable: boolean;
+  status_code?: number | null;
+  latency_ms?: number | null;
+  error?: string | null;
 }
 
 export type InstallChannel = 'native' | 'homebrew' | 'manual';
@@ -613,7 +707,7 @@ export const api = {
         current_version: APP_VERSION_FALLBACK,
         latest_version: APP_VERSION_FALLBACK,
         has_update: false,
-        download_url: 'https://github.com/lbjlaq/Antigravity-Manager/releases/tag/antigravity-manager',
+        download_url: 'https://github.com/haxsd/antigravity-manager/releases/latest',
         release_notes: '',
         published_at: '',
         install_channel: 'native',
@@ -651,7 +745,9 @@ export const api = {
   },
 
   // 24. 托盘与悬浮窗控制接口
-  async showMainWindow(tab?: 'dashboard' | 'accounts' | 'stats' | 'settings'): Promise<void> {
+  async showMainWindow(
+    tab?: 'dashboard' | 'accounts' | 'stats' | 'bridge' | 'settings'
+  ): Promise<void> {
     if (tab && typeof window !== 'undefined') {
       try {
         localStorage.setItem('am_pending_tab', JSON.stringify({ tab, ts: Date.now() }));
@@ -696,4 +792,169 @@ export const api = {
     return invokeTauri<void>('sync_ui_preferences', prefs);
   },
 
+  // ---------------- 25. 远程 MCP 桥接 ----------------
+
+  /** 原生目录选择器（工作区根目录） */
+  async pickWorkspaceFolder(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const selected = await invokeTauri<string | string[] | null>('plugin:dialog|open', {
+      options: { directory: true, multiple: false },
+    });
+    return typeof selected === 'string' ? selected : null;
+  },
+
+  async bridgeGetConfig(): Promise<BridgeConfig> {
+    if (!isTauri()) return MOCK_BRIDGE_CONFIG;
+    return invokeTauri<BridgeConfig>('bridge_get_config');
+  },
+
+  async bridgeGetStatus(): Promise<BridgeStatus> {
+    if (!isTauri()) return MOCK_BRIDGE_STATUS;
+    return invokeTauri<BridgeStatus>('bridge_get_status');
+  },
+
+  async bridgeStart(): Promise<BridgeStatus> {
+    if (!isTauri()) {
+      MOCK_BRIDGE_STATUS = { ...MOCK_BRIDGE_STATUS, running: true };
+      return MOCK_BRIDGE_STATUS;
+    }
+    return invokeTauri<BridgeStatus>('bridge_start');
+  },
+
+  async bridgeStop(): Promise<BridgeStatus> {
+    if (!isTauri()) {
+      MOCK_BRIDGE_STATUS = { ...MOCK_BRIDGE_STATUS, running: false };
+      return MOCK_BRIDGE_STATUS;
+    }
+    return invokeTauri<BridgeStatus>('bridge_stop');
+  },
+
+  async bridgeUpdateConfig(config: BridgeConfig): Promise<BridgeStatus> {
+    if (!isTauri()) {
+      MOCK_BRIDGE_CONFIG = config;
+      MOCK_BRIDGE_STATUS = {
+        ...MOCK_BRIDGE_STATUS,
+        port: config.port,
+        workspace_root: config.workspace_root ?? null,
+        security_profile: config.security_profile,
+        writes_paused: config.writes_paused,
+        tool_count: config.security_profile === 'readonly' ? 7 : config.security_profile === 'power' ? 12 : 11,
+      };
+      return MOCK_BRIDGE_STATUS;
+    }
+    return invokeTauri<BridgeStatus>('bridge_update_config', { config });
+  },
+
+  async bridgeGeneratePairingCode(): Promise<BridgePairingCode> {
+    if (!isTauri()) {
+      return { code: 'ABCD-2345', expires_at: Math.floor(Date.now() / 1000) + 120 };
+    }
+    return invokeTauri<BridgePairingCode>('bridge_generate_pairing_code');
+  },
+
+  async bridgeListGrants(): Promise<BridgeOAuthGrant[]> {
+    if (!isTauri()) return [];
+    return invokeTauri<BridgeOAuthGrant[]>('bridge_list_grants');
+  },
+
+  async bridgeRevokeGrant(familyId: string): Promise<boolean> {
+    if (!isTauri()) return true;
+    return invokeTauri<boolean>('bridge_revoke_grant', { familyId });
+  },
+
+  async bridgeRevokeAllGrants(): Promise<number> {
+    if (!isTauri()) return 0;
+    return invokeTauri<number>('bridge_revoke_all_grants');
+  },
+
+  async bridgeDetectTunnel(): Promise<BridgeTunnelStatus> {
+    if (!isTauri()) {
+      return {
+        installed: false,
+        backend_state: 'not-installed',
+        dns_name: null,
+        public_url: null,
+        funnel_active: false,
+        funnel_target: null,
+      };
+    }
+    return invokeTauri<BridgeTunnelStatus>('bridge_detect_tunnel');
+  },
+
+  async bridgeEnableFunnel(): Promise<BridgeEnableFunnelResult> {
+    if (!isTauri()) {
+      return {
+        ok: false,
+        activation_url: null,
+        message: '仅桌面端可用',
+        status: {
+          installed: false,
+          backend_state: 'not-installed',
+          dns_name: null,
+          public_url: null,
+          funnel_active: false,
+          funnel_target: null,
+        },
+      };
+    }
+    return invokeTauri<BridgeEnableFunnelResult>('bridge_enable_funnel');
+  },
+
+  async bridgeDisableFunnel(): Promise<string> {
+    if (!isTauri()) return '';
+    return invokeTauri<string>('bridge_disable_funnel');
+  },
+
+  async bridgeProbePublic(baseUrl?: string | null): Promise<BridgePublicProbeResult> {
+    if (!isTauri()) return { reachable: false, status_code: null, latency_ms: null, error: '仅桌面端可用' };
+    return invokeTauri<BridgePublicProbeResult>('bridge_probe_public', {
+      baseUrl: baseUrl ?? null,
+    });
+  },
+
+  async bridgeListAuditLogs(limit = 50): Promise<BridgeAuditEntry[]> {
+    if (!isTauri()) return [];
+    return invokeTauri<BridgeAuditEntry[]>('bridge_list_audit_logs', { limit });
+  },
+
+  async bridgeListCheckpoints(limit = 30): Promise<BridgeCheckpointSummary[]> {
+    if (!isTauri()) return [];
+    return invokeTauri<BridgeCheckpointSummary[]>('bridge_list_checkpoints', { limit });
+  },
+
+  async bridgeGetCheckpointDiff(id: string): Promise<BridgeCheckpointDiff> {
+    if (!isTauri()) throw new Error('仅桌面端可用');
+    return invokeTauri<BridgeCheckpointDiff>('bridge_get_checkpoint_diff', { id });
+  },
+
+  async bridgeRestoreCheckpoint(id: string): Promise<BridgeCheckpointSummary> {
+    if (!isTauri()) throw new Error('仅桌面端可用');
+    return invokeTauri<BridgeCheckpointSummary>('bridge_restore_checkpoint', { id });
+  },
+
+};
+
+// 浏览器开发态（非 Tauri）下的桥接占位数据
+let MOCK_BRIDGE_CONFIG: BridgeConfig = {
+  enabled: false,
+  port: 8787,
+  workspace_root: null,
+  security_profile: 'standard',
+  writes_paused: false,
+  auto_start_with_app: true,
+  auto_tunnel_funnel: false,
+  public_url_override: null,
+};
+
+let MOCK_BRIDGE_STATUS: BridgeStatus = {
+  running: false,
+  port: 8787,
+  workspace_root: null,
+  security_profile: 'standard',
+  writes_paused: false,
+  tool_count: 11,
+  public_base_url: null,
+  mcp_endpoint: null,
+  active_grants: 0,
+  error: null,
 };

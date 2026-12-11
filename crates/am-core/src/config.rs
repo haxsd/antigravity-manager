@@ -117,6 +117,60 @@ fn default_update_interval_hours() -> u64 {
     24
 }
 
+fn default_bridge_port() -> u16 {
+    8787
+}
+
+fn default_bridge_profile() -> String {
+    "standard".to_string()
+}
+
+/// 远程网页桥接（MCP over HTTPS）配置
+///
+/// 默认全部关闭，仅在用户于「桥接」页签显式开启并选定工作区后才监听本地端口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeConfig {
+    /// 是否启用远程网页桥接服务
+    #[serde(default)]
+    pub enabled: bool,
+    /// 本地监听端口（仅绑定 127.0.0.1）
+    #[serde(default = "default_bridge_port")]
+    pub port: u16,
+    /// 允许云端客户端读写的工作区根目录
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
+    /// 安全档位: "readonly" | "standard" | "power"
+    #[serde(default = "default_bridge_profile")]
+    pub security_profile: String,
+    /// 紧急暂停写入（所有远端写操作直接拒绝）
+    #[serde(default)]
+    pub writes_paused: bool,
+    /// 随应用启动自动拉起桥接服务
+    #[serde(default = "default_true")]
+    pub auto_start_with_app: bool,
+    /// 启动时自动确保 Tailscale Funnel 已映射到本端口
+    #[serde(default)]
+    pub auto_tunnel_funnel: bool,
+    /// 手动指定公网基地址（如自有反向代理域名），留空则自动探测
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url_override: Option<String>,
+}
+
+impl Default for BridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_bridge_port(),
+            workspace_root: None,
+            security_profile: default_bridge_profile(),
+            writes_paused: false,
+            auto_start_with_app: true,
+            auto_tunnel_funnel: false,
+            public_url_override: None,
+        }
+    }
+}
+
 /// 应用在线更新与自动检查偏好
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateConfig {
@@ -188,7 +242,7 @@ impl Default for TrayConfig {
 /// GUI 界面状态自动记忆（持久化至 config.json，防止清理 WebView 缓存或换包后丢失）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UiStateConfig {
-    /// 上次停留的主窗口页面 ("dashboard" | "accounts" | "stats" | "settings")
+    /// 上次停留的主窗口页面 ("dashboard" | "accounts" | "stats" | "bridge" | "settings")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_tab: Option<String>,
     /// 首页仪表盘上次选中的宿主 ("app" | "ide" | "plugin" | "cli")
@@ -260,6 +314,8 @@ pub struct AppConfig {
     pub tray: TrayConfig,
     #[serde(default)]
     pub ui_state: UiStateConfig,
+    #[serde(default)]
+    pub bridge: BridgeConfig,
     #[serde(default)]
     pub update: UpdateConfig,
 }

@@ -77,7 +77,7 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: Run tests
-        run: cargo test --release -p am-core -p am-cli -p am-proxy -p am-local-usage
+        run: cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-usage
 
       - name: Build the app and stage the am sidecar
         run: |

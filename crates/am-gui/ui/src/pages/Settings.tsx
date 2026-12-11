@@ -9,6 +9,7 @@ import {
   Check,
   AppWindow,
   Github,
+  BookOpen,
   ExternalLink,
   Copy,
   User,
@@ -941,7 +942,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               </div>
 
               {/* 维护者 / 源码 / 反馈 */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full max-w-4xl">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 w-full max-w-4xl">
                 {/* 1. 维护者 */}
                 <div className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 flex flex-col items-center text-center gap-2">
                   <div className="p-2.5 bg-blue-50 dark:bg-blue-500/10 rounded-xl">
@@ -980,7 +981,40 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   </div>
                 </a>
 
-                {/* 3. 问题反馈 */}
+                {/* 3. 使用教程 */}
+                <a
+                  href={
+                    lang.startsWith('zh')
+                      ? 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE_ZH.md'
+                      : 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE.md'
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void api.openExternalUrl(
+                      lang.startsWith('zh')
+                        ? 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE_ZH.md'
+                        : 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE.md'
+                    );
+                  }}
+                  className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-violet-300/70 dark:hover:border-violet-500/40 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
+                >
+                  <div className="p-2.5 bg-violet-50 dark:bg-violet-500/10 rounded-xl group-hover:scale-105 transition-transform">
+                    <BookOpen className="w-4 h-4 text-violet-500" />
+                  </div>
+                  <div>
+                    <div className="text-[9.5px] text-gray-400 uppercase tracking-wider font-semibold">
+                      {tUi(lang, 'settings_guide')}
+                    </div>
+                    <div className="text-xs font-bold text-violet-600 dark:text-violet-400 mt-0.5 flex items-center gap-0.5 justify-center">
+                      <span>{tUi(lang, 'settings_open_guide')}</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </div>
+                  </div>
+                </a>
+
+                {/* 4. 问题反馈 */}
                 <a
                   href="https://github.com/haxsd/antigravity-manager/issues"
                   target="_blank"
@@ -1042,7 +1076,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-1.5">
-                        {['Tauri v2', 'Rust am-core', 'React 18', 'TypeScript'].map((tech) => (
+                        {['Tauri v2', 'Rust am-core', 'Rust am-bridge (MCP)', 'React 18', 'TypeScript'].map((tech) => (
                           <span
                             key={tech}
                             className="px-2.5 py-0.5 rounded-md bg-gray-100/80 dark:bg-white/[0.04] text-[10px] font-mono text-gray-500 dark:text-zinc-400"
@@ -1172,6 +1206,9 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               })()}
 
               <div className="text-center text-[10px] text-gray-400 dark:text-zinc-500 font-sans pt-1">
+                {tUi(lang, 'settings_about_license')}
+              </div>
+              <div className="text-center text-[10px] text-gray-400 dark:text-zinc-500 font-sans">
                 Copyright © 2025-2026 Antigravity. All rights reserved.
               </div>
             </div>

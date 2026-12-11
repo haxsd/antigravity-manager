@@ -1,3 +1,4 @@
+mod bridge_cmds;
 mod oauth_flow;
 mod single_instance;
 mod tray;
@@ -346,6 +347,8 @@ fn save_app_config(
     config: AppConfig,
 ) -> Result<(), String> {
     let saved = AppConfig::update(|existing| {
+        // 桥接页签由独立命令管理，不随通用设置表单提交而被清空
+        let preserved_bridge = existing.bridge.clone();
         let preserved_ui = if config.ui_state.is_empty() && !existing.ui_state.is_empty() {
             existing.ui_state.clone()
         } else {
@@ -363,6 +366,7 @@ fn save_app_config(
             .or_else(|| existing.update.skipped_version.clone());
 
         *existing = config;
+        existing.bridge = preserved_bridge;
         existing.ui_state = preserved_ui;
         existing.update.last_check_time = preserved_last_check;
         existing.update.skipped_version = preserved_skipped;
@@ -655,11 +659,14 @@ pub fn run() {
     let daemon = manager.create_daemon_service();
     let daemon_wakeup = daemon.wakeup_handle();
     let daemon_cell = std::sync::Mutex::new(Some(daemon));
+    let bridge = am_bridge::BridgeManager::new().expect("failed to initialize BridgeManager");
+    let bridge_for_setup = bridge.clone();
 
     let app = tauri::Builder::default()
         .manage(manager)
         .manage(DaemonWakeup(daemon_wakeup))
         .manage(UpdateController::new())
+        .manage(bridge)
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -680,6 +687,29 @@ pub fn run() {
                 eprintln!("[Tray] Initialization failed: {err}");
             }
             tray::apply_startup_launch_policy(app.handle());
+            // 桥接：默认关闭、零端口占用；仅在配置显式启用时异步自启
+            let bridge_cfg = AppConfig::load().bridge;
+            bridge_for_setup.set_config(bridge_cfg.clone());
+            if bridge_cfg.enabled && bridge_cfg.auto_start_with_app {
+                let mgr = bridge_for_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    match mgr.start().await {
+                        Ok(_) => {
+                            if bridge_cfg.auto_tunnel_funnel {
+                                match am_bridge::tunnel::enable_funnel(bridge_cfg.port).await {
+                                    Ok(res) => {
+                                        if let Some(url) = res.status.public_url.clone() {
+                                            mgr.set_cached_public_base(Some(url));
+                                        }
+                                    }
+                                    Err(err) => eprintln!("[Bridge] Auto funnel failed: {err}"),
+                                }
+                            }
+                        }
+                        Err(err) => eprintln!("[Bridge] Auto-start failed: {err}"),
+                    }
+                });
+            }
             updater::spawn_auto_check_scheduler(app.handle().clone());
             if let Some(daemon) = daemon_cell.lock().ok().and_then(|mut g| g.take()) {
                 tauri::async_runtime::spawn(async move {
@@ -739,6 +769,23 @@ pub fn run() {
             dismiss_update_banner,
             skip_update_version,
             install_update,
+            bridge_cmds::bridge_get_config,
+            bridge_cmds::bridge_get_status,
+            bridge_cmds::bridge_start,
+            bridge_cmds::bridge_stop,
+            bridge_cmds::bridge_update_config,
+            bridge_cmds::bridge_generate_pairing_code,
+            bridge_cmds::bridge_list_grants,
+            bridge_cmds::bridge_revoke_grant,
+            bridge_cmds::bridge_revoke_all_grants,
+            bridge_cmds::bridge_detect_tunnel,
+            bridge_cmds::bridge_enable_funnel,
+            bridge_cmds::bridge_disable_funnel,
+            bridge_cmds::bridge_probe_public,
+            bridge_cmds::bridge_list_audit_logs,
+            bridge_cmds::bridge_list_checkpoints,
+            bridge_cmds::bridge_get_checkpoint_diff,
+            bridge_cmds::bridge_restore_checkpoint,
         ])
         .build(tauri::generate_context!())
         .expect("error while building antigravity manager application");
@@ -759,6 +806,12 @@ pub fn run() {
             if !tray::is_app_exiting() && tray::is_tray_available() {
                 api.prevent_exit();
             }
+        }
+        tauri::RunEvent::Exit => {
+            // 无论从托盘、关闭按钮还是热更新退出，都同步停服释放端口
+            app_handle
+                .state::<am_bridge::BridgeManager>()
+                .stop_blocking();
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {

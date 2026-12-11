@@ -29,6 +29,7 @@ const CARGO_TOMLS = [
   'crates/am-proxy/Cargo.toml',
   'crates/am-core/Cargo.toml',
   'crates/am-cli/Cargo.toml',
+  'crates/am-bridge/Cargo.toml',
   'crates/am-gui/src-tauri/Cargo.toml',
 ];
 const BREW_CASK = path.join(ROOT_DIR, 'Casks/antigravity-manager.rb');
@@ -191,7 +192,7 @@ function main() {
 
   if (!isDryRun && updatedCount > 0) {
     try {
-      execSync('cargo metadata --format-version 1 > /dev/null', { cwd: ROOT_DIR, stdio: 'ignore' });
+      execFileSync('cargo', ['metadata', '--format-version', '1'], { cwd: ROOT_DIR, stdio: 'ignore' });
       console.log('  ✓ Cargo.lock synced');
     } catch {
       console.warn('  ! Skipped Cargo.lock sync (cargo unavailable)');
@@ -208,9 +209,9 @@ function main() {
 
   console.log(`\nNext steps for Antigravity Manager channel:`);
   console.log(`  1. Fill release notes under "## v${newVersion}" in CHANGELOG.md`);
-  console.log(`  2. Push branch: git push origin antigravity-manager`);
+  console.log(`  2. Push branch: git push mine main`);
   console.log(`  3. Tag & publish archived + rolling release:`);
-  console.log(`     git tag am-v${newVersion} && git push origin am-v${newVersion}`);
+  console.log(`     git tag -a v${newVersion} -m "v${newVersion}" && git push mine v${newVersion}`);
 }
 
 main();

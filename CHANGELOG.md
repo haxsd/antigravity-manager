@@ -5,6 +5,64 @@
 
 ---
 
+## v1.1.0 (2026-12-11)
+
+### 中文
+
+**新增：内置远程 MCP 桥接（`crates/am-bridge`）**
+
+让 Gemini / Claude 网页端通过 Google 官方 MCP 通道，安全读写你本机指定的一个文件夹。
+
+- **全新独立 crate `crates/am-bridge`**：axum HTTP 服务、OAuth 2.1 + PKCE 授权端、MCP JSON-RPC、三档权限门、目录沙箱、变更快照与审计、Tailscale Funnel 探测。纯 Rust 从零实现，未引入任何第三方桥接项目代码。
+- **顶部第 4 个独立「桥接」页签**：三步向导式布局——① 选文件夹 + 选权限档位 → ② 一键启动并复制 HTTPS MCP 地址 → ③ 一键生成并复制一次性配对码；高级选项（端口、自启、自动 Funnel、公网覆盖）默认折叠；管理区合并为「已授权客户端 / 操作记录 / 文件快照与回滚」三个 Tab，工具名已中文化；快照 Diff 按增删行彩色高亮。
+- **安全模型**：默认关闭、只监听 `127.0.0.1`、一次性 2 分钟配对码、严格目录 jail、`.env`/私钥/`.git`/`node_modules` 强制隔离、写前自动快照、「暂停写入」紧急开关、每次调用完整审计。
+- **三档权限**：只读审计 7 个工具 / 标准读写 11 个 / 全能开发 12 个。
+- **文档能力**：原生解析 `.docx` 与文本型 `.pdf`（支持整页切片、表格开关），`files_read_image` 直接把 png/jpg/webp/gif 作为 MCP 原生 image content block 交给模型识图。
+- **批量改写**：`files_patch` 支持 `files: [{path, edits}]` 多文件（≤10）一次提交，采用「阶段一纯内存预检 → 阶段二原子落盘」，失败不残留无效快照。
+- **一键公网通道**：复用 Tailscale Funnel，自动探测本机域名与映射端口；也可在高级设置里填自定义 HTTPS 域名（Cloudflare Tunnel / Nginx 等）。
+- **17 个 Tauri 命令** + **27 个单元测试 / 17 个端到端集成测试**，覆盖 OAuth 流程、工具越权拒绝、快照回滚与目录穿越防御。
+
+**关于页与文档**
+
+- **关于页升级**：副标题改为「桌面客户端账号调度与远程 MCP 桥接中心」；卡片区新增「使用教程」入口（按界面语言跳转中/英文桥接教程）；技术栈徽章补 `Rust am-bridge (MCP)`；底部新增许可与署名说明。
+- **全新操作教程**：`docs/BRIDGE_GUIDE_ZH.md` 与 `docs/BRIDGE_GUIDE.md`，涵盖公网方案选择（Tailscale Funnel / 自定义反代 / 本机调试）、桌面端 3 步配置、网页端授权、三档工具完整对照表、日常安全管理、快速自测提示词与常见问题排查。
+- **README 中英文重写**：能力表新增「远程 MCP 桥接（v1.1.0 新增）」独立分区，快速上手拆为「账号与配额」+「接入网页端 AI」两部分；架构表加入 `am-bridge`；隐私小节补充桥接隔离机制。
+- **`AGENTS.md` / `UPSTREAM.md` 同步**：宿主裁剪阶段标记为完成，补入桥接安全边界纪律与「内置远程 MCP 桥接」差异条。
+
+**工程修正**
+
+- `scripts/bump-version.mjs` 纳入 `crates/am-bridge/Cargo.toml`；`cargo metadata` 改走 `execFileSync`，修复 Windows 下因 `/dev/null` 导致 `Cargo.lock` 不同步的问题；结尾提示改为推送本仓库 `mine`。
+- CI 与本地测试命令补 `-p am-bridge`。
+- 修正桥接浏览器开发态 mock 的 `download_url`（仍指向上游仓库）与 `tool_count`（7/11/12）。
+
+### English
+
+**New: built-in remote MCP bridge (`crates/am-bridge`)**
+
+Let Gemini / Claude on the web safely read and write one folder on your machine over Google's official MCP channel.
+
+- **New standalone crate `crates/am-bridge`**: axum HTTP server, OAuth 2.1 + PKCE authorization, MCP JSON-RPC, profile gates, directory sandbox, checkpoints and audit, Tailscale Funnel detection. Written from scratch in Rust with no third-party bridge code.
+- **4th top-level "Bridge" tab**: three-step guided layout — ① pick folder + permission profile → ② start and copy the HTTPS MCP address → ③ generate and copy a one-time pairing code. Advanced options (port, autostart, auto-Funnel, public override) are collapsed by default; management is merged into **Authorized clients / Activity log / Snapshots & rollback** tabs with localized tool names and a coloured snapshot diff.
+- **Security model**: off by default, loopback-only, one-time 120-second pairing codes, strict directory jail, `.env` / private keys / `.git` / `node_modules` blocked, snapshot before every write, emergency write pause, full per-call audit.
+- **Three profiles**: read-only 7 tools / standard 11 / full 12.
+- **Documents**: native `.docx` and text-layer `.pdf` extraction (page slicing, table toggle); `files_read_image` returns png/jpg/webp/gif as native MCP image content blocks.
+- **Batch edits**: `files_patch` accepts `files: [{path, edits}]` (up to 10 files) with an in-memory pre-check followed by atomic writes, so failures leave no stray snapshots.
+- **One-click public tunnel** via Tailscale Funnel with automatic domain/mapping detection; a custom HTTPS hostname (Cloudflare Tunnel / Nginx) can be set in Advanced settings.
+- **17 Tauri commands** with **27 unit tests / 17 end-to-end integration tests** covering the OAuth flow, privilege rejections, rollback and traversal defences.
+
+**About page & docs**
+
+- **About page**: tagline updated to "Desktop Client Account Manager & Remote MCP Bridge"; new **User Guide** card linking to the localized bridge guide; `Rust am-bridge (MCP)` badge; license/attribution line added at the bottom.
+- **New guides**: `docs/BRIDGE_GUIDE_ZH.md` and `docs/BRIDGE_GUIDE.md` covering tunnel options, three-step desktop setup, web authorization, the full tool table, daily safety controls, self-test prompts and troubleshooting.
+- **READMEs rewritten** (zh + en) with a dedicated remote-bridge section, split onboarding, the `am-bridge` architecture entry and privacy notes.
+- **`AGENTS.md` / `UPSTREAM.md`** synced: host-trimming stage marked complete, bridge security invariants documented, bridge listed as a fork difference.
+
+**Engineering**
+
+- `scripts/bump-version.mjs` now covers `crates/am-bridge/Cargo.toml`; `cargo metadata` uses `execFileSync` so `Cargo.lock` syncs on Windows; release hints point at the `mine` remote.
+- CI and local test commands include `-p am-bridge`.
+- Fixed the browser-dev bridge mock's `download_url` (still pointed upstream) and `tool_count` (7/11/12).
+
 ## v1.0.3 (2026-12-09)
 
 ### 中文
