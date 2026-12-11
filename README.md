@@ -1,8 +1,10 @@
-# Antigravity Manager (Desktop Client Edition)
+<div align="center">
 
-> A slim, **desktop-client-only** fork of [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager).
-> Multi-account switching, quota dashboard, auto-switch and local usage analytics for the **Antigravity desktop client**, plus a **built-in remote MCP bridge** that lets Gemini / Claude on the web safely read and write a folder on your PC.
-> IDE, ACP plugin and CLI (`agy`) support are intentionally removed. Maintained by [@haxsd](https://github.com/haxsd).
+<img src="./crates/am-gui/ui/public/icon.png" width="72" alt="Antigravity Manager" />
+
+<h1>Antigravity Manager</h1>
+
+专为 **Antigravity 桌面客户端**打造的多账号调度器与远程 MCP 桥接工具
 
 <p>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-1e293b?style=flat-square" />
@@ -11,133 +13,105 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-CC--BY--NC--SA--4.0-lightgrey?style=flat-square" /></a>
 </p>
 
-[简体中文](./README_ZH.md) · [Bridge guide](./docs/BRIDGE_GUIDE.md)
+**简体中文** · [English](./README_EN.md) · [远程桥接教程](./docs/BRIDGE_GUIDE_ZH.md) · [下载最新版](https://github.com/haxsd/antigravity-manager/releases/latest)
+
+</div>
 
 ---
 
-## What this fork does
+## 核心功能
 
-### Accounts & quota
+### 桌面客户端账号调度
 
-| Capability | Status |
-|---|---|
-| Multi Google account switching for the desktop client | ✅ |
-| Quota dashboard (Gemini / Claude pools per account) | ✅ |
-| Auto-switch on exhaustion / rate limit, strategy + pool preferences | ✅ |
-| Per-account device fingerprint isolation | ✅ |
-| Local usage analytics (reads client data, zero MITM) | ✅ |
-| `am` command line tool | ✅ |
-| Built-in updater (our own release channel) | ✅ |
+- **多账号秒切与指纹隔离**：为每个 Google 账号绑定独立设备指纹，一键切换并重启桌面客户端。
+- **双池配额看板**：实时查看每个账号的 Gemini 与 Claude 额度池消耗与重置倒计时。
+- **自动切号**：额度耗尽或触发限流时按策略（剩余额度优先 / 轮询 / 固定顺序）自动切换。
+- **本地用量统计**：直接读取客户端本地会话文件聚合 Token 用量，零 MITM、零网络拦截。
 
-### Remote MCP bridge (new in v1.1.0)
+### 内置远程 MCP 桥接
 
-| Capability | Status |
-|---|---|
-| Let Gemini / Claude web apps read & write a chosen local folder | ✅ |
-| Three-step guided setup (pick folder → start & copy URL → pairing code) | ✅ |
-| OAuth 2.1 + PKCE + one-time 120-second pairing code | ✅ |
-| One-click Tailscale Funnel, or bring your own HTTPS domain | ✅ |
-| Three profiles: read-only 7 / standard 11 / full 12 tools | ✅ |
-| Native `.docx` / `.pdf` extraction and direct image viewing (png/jpg/webp/gif) | ✅ |
-| Batch atomic multi-file patches, snapshot-before-write, one-click rollback | ✅ |
-| Emergency write pause, full audit log, per-client revocation | ✅ |
-| Strict directory sandbox; `.env`, private keys and `.git` blocked | ✅ |
+- **网页端直连本机目录**：三步引导配置，让 Gemini / Claude 网页端安全读写你电脑上的指定文件夹。
+- **原生文档与识图**：内置 `.docx` / `.pdf` 正文提取（支持分页）及图片直传（png / jpg / webp / gif），无需额外插件。
+- **三档权限与批量补丁**：只读审计（7 工具）/ 标准读写（11 工具，推荐）/ 全能开发（12 工具），支持多文件一次原子提交。
+- **写前快照与一键回滚**：每次修改自动留存快照，支持彩色 Diff 对比与一键还原，随时可吊销授权。
 
-### Removed
+## 下载与安装
 
-| Item | Status |
-|---|---|
-| Antigravity IDE / ACP plugin / `agy` CLI support | ❌ removed |
-| CLI statusline, IDE proxy sync, shell hooks | ❌ removed |
-| GUI Toolbox page (no-TUN proxy) | ❌ removed; `am proxy` CLI remains |
+1. 打开 [Releases](https://github.com/haxsd/antigravity-manager/releases/latest)，下载 Windows x64 安装包：
+   - `Antigravity.Manager_<version>_x64-setup.exe`（NSIS，推荐）
+   - `Antigravity.Manager_<version>_x64_en-US.msi`（MSI）
+2. 完全退出正在运行的旧版本，再运行安装包。
+3. 从开始菜单启动 **Antigravity Manager**。
 
-Only the Antigravity **desktop client** is managed. There is a single switch path
-(`SwitchEngine::switch_classic_app`) and no host abstraction — see [AGENTS.md](AGENTS.md).
+账号数据与配置均保存在 `~/.antigravity_tools`，升级不会丢失；客户端内置签名热更新，可在 **设置 → 数据存储与关于 → 检查更新** 手动触发。
 
-## Install
+## 快速上手
 
-1. Open [Releases](https://github.com/haxsd/antigravity-manager/releases/latest).
-2. Download one of:
-   - `Antigravity.Manager_<version>_x64-setup.exe` (NSIS, recommended)
-   - `Antigravity.Manager_<version>_x64_en-US.msi` (MSI)
-3. Quit any running Antigravity Manager, then run the installer.
-4. Launch **Antigravity Manager** from the Start menu.
+### 账号切换
 
-Accounts, settings and usage history live in `~/.antigravity_tools` and survive upgrades.
+1. **账号 → 添加账号**：完成 Google OAuth 登录（或粘贴 Refresh Token）。
+2. 先运行一次 Antigravity 桌面客户端，生成本地配置目录。
+3. 在 **账号** 页点 **切换**，客户端将以新账号重启；需要自动轮换可在 **仪表盘** 打开自动切号。
 
-### Updates
+### 远程桥接（3 步连上网页端 AI）
 
-The app checks `https://github.com/haxsd/antigravity-manager/releases/latest/download/latest.json`
-and installs signed updates in place. Manual check: **Settings → Storage & About → Check for updates**.
+1. **桥接 → ① 选择文件夹**：选定允许 AI 访问的项目或文档目录，权限保持 **标准读写（推荐）**。
+2. **② 启动并复制地址**：点 **一键启动桥接服务**（按提示开启 Tailscale Funnel 或在高级设置填自有 HTTPS 域名），然后点 **复制地址** 拿到 `https://<域名>/mcp`。
+3. **③ 生成并复制配对码**：点 **生成并复制配对码**，在 Gemini / Claude 网页端添加自定义 MCP 地址并粘贴配对码批准授权。
 
-## Guides
+👉 **[完整桥接操作教程（含公网方案、工具对照表、自测提示词与常见问题）](./docs/BRIDGE_GUIDE_ZH.md)**
 
-### 1. Accounts & quota scheduling (~2 minutes)
+## 安全与隐私
 
-1. **Accounts → Add account**: sign in with Google OAuth (or paste a refresh token).
-2. Run the Antigravity client once so it creates its local profile.
-3. **Accounts**: pick an account, press **Switch** — the client restarts with the new identity.
-4. **Dashboard**: watch both quota pools and enable auto-switch if you want hands-off rotation.
-5. **Stats**: token usage aggregated from the client's local session data.
+- **纯本地、零遥测**：除主动访问 Google 官方接口或检查 GitHub 更新外不上传任何数据，账号凭据仅存于 `~/.antigravity_tools`。
+- **桥接默认关闭**：不点击启动便不监听任何端口；运行后仅绑定 `127.0.0.1`，公网访问仅通过你显式开启的 HTTPS 隧道或自定义域名。
+- **OAuth 2.1 + 一次性配对码**：基于 PKCE 与 120 秒单次配对码完成授权，可在桌面端随时单个或全部吊销。
+- **目录沙箱与紧急暂停**：所有路径强制限制在所选目录内，`.env`、私钥、`.ssh`、`.git` 与 `node_modules` 禁止访问，支持一键 **暂停写入**。
 
-### 2. Connect a web AI (remote bridge, ~3 minutes)
+## 进阶与开发
 
-Full walkthrough: **[Bridge guide](./docs/BRIDGE_GUIDE.md)**. The short version:
+<details>
+<summary>am 命令行速查</summary>
 
-1. **Bridge tab → ① Pick a folder**: choose a project or document folder, keep the **Standard read-write** profile (recommended). AI only sees inside that folder; `.env`, private keys and `.git` stay hidden.
-2. **② Start and copy the address**: press **Start bridge service** → if it asks for a public tunnel, press **Enable public tunnel** → press **Copy address** to get `https://<domain>/mcp`.
-3. **③ Generate a pairing code**: press **Generate & copy pairing code**, add the MCP address in Gemini / Claude on the web, then paste the code on the authorization page.
-
-After connecting:
-
-- **Activity log** — every AI tool call is recorded (localized tool names)
-- **Snapshots & rollback** — files are snapshotted before changes; view a coloured diff and restore in one click
-- **Pause writes** — one toggle makes AI read-only instantly
-- **Advanced settings** — launch with app, auto-enable Funnel, port, custom public domain
-
-> A free Tailscale Funnel is the easiest public tunnel; if you already run Cloudflare Tunnel / Nginx, put your HTTPS hostname in Advanced settings instead.
-
-## `am` CLI
-
-The installer ships `am.exe` next to the app.
+安装包会在应用同目录附带 `am.exe`（完整命令见 `am --help`）：
 
 ```text
-am list                 # accounts and quota pools (alias: ls)
-am current              # active account of the desktop client (alias: whoami)
-am switch <query>       # switch account (alias: use)
-am refresh [query]      # refresh quota (alias: sync)
-am login                # add account via Google OAuth
-am stats                # local token usage statistics
-am watch                # live telemetry
-am export / am import   # portable backup of all accounts
-am doctor               # diagnostics
-am update               # check for updates
-am proxy detect/relay/launch   # no-TUN proxy (GUI page removed)
+am list                        # 账号与配额池（别名 ls）
+am current                     # 当前生效的客户端账号（别名 whoami）
+am switch <query>              # 切换账号（别名 use）
+am refresh [query]             # 刷新配额（别名 sync）
+am login                       # 通过 Google OAuth 添加账号
+am stats                       # 本地 token 用量统计
+am watch                       # 实时遥测
+am export / am import          # 全量账号的可移植备份
+am doctor                      # 系统诊断
+am update                      # 检查更新
+am proxy detect/relay/launch   # No-TUN 透明代理启动器
 ```
 
-Run `am --help` for the full list.
+</details>
 
-## Build from source
+<details>
+<summary>从源码构建与测试</summary>
 
-Requirements: Rust stable, Node.js 20+, and the Tauri v2 prerequisites for Windows
-(WebView2 runtime, MSVC toolchain).
+前置依赖：Rust stable、Node.js 20+、Windows Tauri v2 构建环境（WebView2 运行时 + MSVC 工具链）。
 
 ```powershell
-# frontend
+# 1. 构建前端
 cd crates/am-gui/ui
 npm install --legacy-peer-deps
 npm run build
 
-# stage the am CLI as a Tauri sidecar, then build the app
+# 2. 准备 am sidecar 并编译主程序
 cd ../../..
 node scripts/prepare-sidecar.mjs
 cargo build --release -p am-gui
 
-# or produce an installer
+# 可选：产出安装包
 npx @tauri-apps/cli@2 build --bundles nsis
 ```
 
-Tests and checks:
+格式、Lint 与全仓测试：
 
 ```powershell
 cargo fmt --all -- --check
@@ -145,26 +119,26 @@ cargo clippy --workspace --all-targets
 cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-usage
 ```
 
-## Architecture
+</details>
 
-| Crate | Responsibility |
+<details>
+<summary>项目架构与上游分叉说明</summary>
+
+| crate | 职责 |
 |---|---|
-| `crates/am-core` | account storage, OAuth, quota, switch engine, device fingerprint, config, local usage aggregation |
-| `crates/am-bridge` | remote MCP bridge: axum HTTP server, OAuth 2.1 authorization endpoints, MCP JSON-RPC, profile gates, directory sandbox, checkpoints & audit, Tailscale Funnel detection |
-| `crates/am-cli` | the `am` command line tool (shipped as a sidecar) |
-| `crates/am-gui` | Tauri v2 shell (`src-tauri/`) + React 18 UI (`ui/`) |
-| `crates/am-proxy` | toolbox: No-TUN transparent proxy and update-proof launcher (used by `am proxy` only) |
-| `crates/am-local-usage` | reads local client session data (`~/.gemini/antigravity`) |
+| `crates/am-core` | 账号存储、OAuth、配额、切换引擎、设备指纹、配置、本地用量聚合 |
+| `crates/am-bridge` | 远程 MCP 桥接：axum HTTP 服务、OAuth 2.1 授权端、MCP JSON-RPC、三档权限门、目录沙箱、快照与审计、Tailscale Funnel 探测 |
+| `crates/am-cli` | `am` 管理命令行（作为 sidecar 随包发布） |
+| `crates/am-gui` | Tauri v2 壳（`src-tauri/`）+ React 18 前端（`ui/`） |
+| `crates/am-proxy` | No-TUN 透明代理与防更新启动器（仅 `am proxy` 命令行使用） |
+| `crates/am-local-usage` | 只读采集客户端本地会话数据（`~/.gemini/antigravity`） |
 
-## Data & privacy
+本仓库基于 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager) 精简分叉，**仅面向 Antigravity 桌面客户端**：已移除 IDE、ACP 插件、`agy` CLI 宿主链路、CLI 状态栏与 GUI 工具箱页面，全仓仅保留单一桌面切换路径。详细说明与纪律见 [AGENTS.md](./AGENTS.md) 与 [UPSTREAM.md](./UPSTREAM.md)。
 
-- Everything runs locally; no telemetry is uploaded.
-- Account credentials are stored in `~/.antigravity_tools` and used only to talk to Google endpoints.
-- Usage statistics are computed from the client's own local files — no traffic interception.
-- **The remote bridge is off by default**: nothing listens until you start it. It binds `127.0.0.1` only, and public access requires an HTTPS tunnel you enable explicitly. All file operations are jailed to the chosen folder, sensitive files (`.env`, private keys, `.git`) are refused, writes are snapshotted first, and every call is audited. See the [bridge guide](./docs/BRIDGE_GUIDE.md).
+</details>
 
-## License & attribution
+## 许可与致谢
 
-- Licensed under **CC BY-NC-SA 4.0** — see [LICENSE](LICENSE). Non-commercial use only; derivative works must keep the same license.
-- Upstream project, original author and fork rationale: [UPSTREAM.md](UPSTREAM.md).
-- Original work © the Antigravity Manager authors; slim fork maintained by haxsd.
+- 采用 **CC BY-NC-SA 4.0** 许可（见 [LICENSE](./LICENSE)）：仅限非商业用途，衍生作品须沿用相同许可。
+- 上游项目、原作者与分叉差异说明见 [UPSTREAM.md](./UPSTREAM.md)。
+- 原始作品版权归 Antigravity Manager 作者所有，本桌面精简分叉由 [@haxsd](https://github.com/haxsd) 维护。
