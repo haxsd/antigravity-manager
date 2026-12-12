@@ -12,6 +12,7 @@ interface NavActionsProps {
   onLanguageChange: (lang: LangCode) => void;
   updateState?: UpdateSnapshot | null;
   onUpdatePillClick?: () => void;
+  onCheckUpdate?: () => void;
 }
 
 export const NavActions: React.FC<NavActionsProps> = ({
@@ -21,6 +22,7 @@ export const NavActions: React.FC<NavActionsProps> = ({
   onLanguageChange,
   updateState,
   onUpdatePillClick,
+  onCheckUpdate,
 }) => {
   const currentLangObj = LANGUAGES.find((l) => l.code === lang) || LANGUAGES[0];
 
@@ -31,6 +33,8 @@ export const NavActions: React.FC<NavActionsProps> = ({
       updateState.phase === 'installing' ||
       updateState.phase === 'ready' ||
       updateState.phase === 'error');
+
+  const isChecking = updateState?.phase === 'checking';
 
   return (
     <div className="flex items-center gap-2 select-none">
@@ -72,6 +76,24 @@ export const NavActions: React.FC<NavActionsProps> = ({
               <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
               <span className="font-mono">v{updateState.info.latest_version}</span>
             </>
+          )}
+        </button>
+      )}
+
+      {/* 常驻一键检查更新（发现新版时切换为上方醒目胶囊） */}
+      {!showUpdatePill && (
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          disabled={isChecking}
+          aria-label={tUi(lang, 'settings_update_check')}
+          title={tUi(lang, isChecking ? 'settings_update_checking' : 'settings_update_check')}
+          className="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 outline-none cursor-pointer disabled:cursor-wait"
+        >
+          {isChecking ? (
+            <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+          ) : (
+            <ArrowUpCircle className="w-4.5 h-4.5 text-gray-700 dark:text-gray-300" />
           )}
         </button>
       )}

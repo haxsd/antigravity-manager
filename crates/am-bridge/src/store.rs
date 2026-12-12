@@ -315,10 +315,18 @@ impl BridgeStore {
 
     /// 为家族签发 access + refresh token，返回明文。
     pub fn issue_tokens(&self, family_id: &str) -> Result<(String, String), BridgeError> {
-        let access = random_token(32);
-        let refresh = random_token(32);
         let now = chrono::Utc::now().timestamp();
         let conn = self.lock();
+        Self::issue_tokens_on_conn(&conn, family_id, now)
+    }
+
+    fn issue_tokens_on_conn(
+        conn: &Connection,
+        family_id: &str,
+        now: i64,
+    ) -> Result<(String, String), BridgeError> {
+        let access = random_token(32);
+        let refresh = random_token(32);
         conn.execute(
             "INSERT INTO oauth_tokens(token_hash, token_type, family_id, expires_at, revoked, created_at)
              VALUES (?1, 'access', ?2, ?3, 0, ?4)",
@@ -365,59 +373,60 @@ impl BridgeStore {
     }
 
     /// 使用 refresh token 轮换：成功返回 (family_id, new_access, new_refresh)。
-    /// 若检测到已作废 refresh 被重放，则吊销整个家族。
+    /// 全程在单个 SQLite IMMEDIATE 事务内原子完成；若检测到已作废 refresh 被重放，则吊销整个家族。
     pub fn rotate_refresh_token(
         &self,
         refresh: &str,
     ) -> Result<Option<(String, String, String)>, BridgeError> {
         let hash = sha256_hex(refresh);
         let now = chrono::Utc::now().timestamp();
-        let family_id = {
-            let conn = self.lock();
-            let row: Option<(String, i64, i64)> = conn
-                .query_row(
-                    "SELECT family_id, revoked, expires_at FROM oauth_tokens
-                     WHERE token_hash = ?1 AND token_type = 'refresh'",
-                    params![hash],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            let (family_id, revoked, expires_at) = match row {
-                Some(v) => v,
-                None => return Ok(None),
-            };
-            if revoked != 0 {
-                // 重放已作废的 refresh token：吊销整族
-                conn.execute(
-                    "UPDATE oauth_grants SET revoked = 1 WHERE family_id = ?1",
-                    params![family_id],
-                )?;
-                conn.execute(
-                    "UPDATE oauth_tokens SET revoked = 1 WHERE family_id = ?1",
-                    params![family_id],
-                )?;
-                return Ok(None);
-            }
-            if expires_at <= now {
-                return Ok(None);
-            }
-            let still_active: Option<i64> = conn
-                .query_row(
-                    "SELECT revoked FROM oauth_grants WHERE family_id = ?1",
-                    params![family_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if still_active.unwrap_or(1) != 0 {
-                return Ok(None);
-            }
-            conn.execute(
-                "UPDATE oauth_tokens SET revoked = 1 WHERE token_hash = ?1",
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        let row: Option<(String, i64, i64)> = tx
+            .query_row(
+                "SELECT family_id, revoked, expires_at FROM oauth_tokens
+                 WHERE token_hash = ?1 AND token_type = 'refresh'",
                 params![hash],
-            )?;
-            family_id
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (family_id, revoked, expires_at) = match row {
+            Some(v) => v,
+            None => return Ok(None),
         };
-        let (access, refresh_new) = self.issue_tokens(&family_id)?;
+        if revoked != 0 {
+            // 重放已作废的 refresh token：在同一事务内吊销整族（含所有 access/refresh）
+            tx.execute(
+                "UPDATE oauth_grants SET revoked = 1 WHERE family_id = ?1",
+                params![family_id],
+            )?;
+            tx.execute(
+                "UPDATE oauth_tokens SET revoked = 1 WHERE family_id = ?1",
+                params![family_id],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        if expires_at <= now {
+            return Ok(None);
+        }
+        let still_active: Option<i64> = tx
+            .query_row(
+                "SELECT revoked FROM oauth_grants WHERE family_id = ?1",
+                params![family_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if still_active.unwrap_or(1) != 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE oauth_tokens SET revoked = 1 WHERE token_hash = ?1",
+            params![hash],
+        )?;
+        let (access, refresh_new) = Self::issue_tokens_on_conn(&tx, &family_id, now)?;
+        tx.commit()?;
         Ok(Some((family_id, access, refresh_new)))
     }
 
@@ -613,5 +622,38 @@ mod tests {
         let (s, _d) = store();
         // 无 grant 的 access token 应视为无效
         assert!(s.validate_access_token("deadbeef").unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_refresh_rotation_is_atomic_and_replay_revokes_family() {
+        let (s, _d) = store();
+        let s = std::sync::Arc::new(s);
+        let fam = s.create_grant("c1", "Google", "host").unwrap();
+        let (_a1, r1) = s.issue_tokens(&fam).unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let store_c = std::sync::Arc::clone(&s);
+            let bar_c = std::sync::Arc::clone(&barrier);
+            let tok = r1.clone();
+            handles.push(std::thread::spawn(move || {
+                bar_c.wait();
+                store_c.rotate_refresh_token(&tok).unwrap()
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let successes: Vec<_> = results.into_iter().flatten().collect();
+        assert_eq!(
+            successes.len(),
+            1,
+            "并发轮换同一个 refresh 最多只能有一次成功"
+        );
+
+        // 第二个并发请求触发重放检测后，整个家族和刚签发的新 access 也已被吊销
+        let (_fam_id, winner_access, winner_refresh) = &successes[0];
+        assert!(s.validate_access_token(winner_access).unwrap().is_none());
+        assert!(s.rotate_refresh_token(winner_refresh).unwrap().is_none());
+        assert!(s.list_grants().unwrap().is_empty());
     }
 }

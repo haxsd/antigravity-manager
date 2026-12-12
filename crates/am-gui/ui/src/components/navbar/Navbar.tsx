@@ -17,6 +17,7 @@ interface NavbarProps {
   onLanguageChange: (lang: LangCode) => void;
   updateState?: UpdateSnapshot | null;
   onUpdatePillClick?: () => void;
+  onCheckUpdate?: () => void;
 }
 
 function WindowControls({ lang }: { lang: string }) {
@@ -57,6 +58,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLanguageChange,
   updateState,
   onUpdatePillClick,
+  onCheckUpdate,
 }) => {
   const isMac =
     typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -89,6 +91,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onLanguageChange={onLanguageChange}
               updateState={updateState}
               onUpdatePillClick={onUpdatePillClick}
+              onCheckUpdate={onCheckUpdate}
             />
             {windowsControls && <WindowControls lang={lang} />}
           </div>

@@ -1,4 +1,4 @@
-//! 精简工具集：7 / 11 / 12 个工具按安全档位动态暴露。
+//! 精简工具集：7 / 12 / 13 个工具按安全档位动态暴露。
 //!
 //! 所有重 IO 操作都经过 `io_semaphore` 限流，避免占满 `am-gui` 的紧凑阻塞线程池。
 
@@ -54,8 +54,9 @@ pub fn tool_definitions(profile: SecurityProfile) -> Vec<Value> {
         fs_tools::def_files_read(),
         doc_tools::def_files_read_doc(),
         doc_tools::def_files_read_image(),
-        // 写入组（standard 档位额外开放这 4 个）
+        // 写入组（standard 档位额外开放这 5 个）
         fs_tools::def_files_patch(),
+        doc_tools::def_files_patch_docx(),
         fs_tools::def_files_write(),
         fs_tools::def_files_delete(),
         fs_tools::def_checkpoints_manage(),
@@ -64,7 +65,7 @@ pub fn tool_definitions(profile: SecurityProfile) -> Vec<Value> {
     ];
     let keep = match profile {
         SecurityProfile::ReadOnly => 7,
-        SecurityProfile::Standard => 11,
+        SecurityProfile::Standard => 12,
         SecurityProfile::Power => all.len(),
     };
     all.into_iter().take(keep).collect()
@@ -81,6 +82,7 @@ pub fn is_known_tool(name: &str) -> bool {
             | "files_read_doc"
             | "files_read_image"
             | "files_patch"
+            | "files_patch_docx"
             | "files_write"
             | "files_delete"
             | "checkpoints_manage"
@@ -111,6 +113,7 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<To
         "files_read_doc" => doc_tools::files_read_doc(ctx, args).await,
         "files_read_image" => doc_tools::files_read_image(ctx, args).await,
         "files_patch" => fs_tools::files_patch(ctx, args).await,
+        "files_patch_docx" => doc_tools::files_patch_docx(ctx, args).await,
         "files_write" => fs_tools::files_write(ctx, args).await,
         "files_delete" => fs_tools::files_delete(ctx, args).await,
         "checkpoints_manage" => fs_tools::checkpoints_manage(ctx, args).await,

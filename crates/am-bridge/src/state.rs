@@ -124,6 +124,7 @@ struct BridgeInner {
     base_dir: PathBuf,
     store: Arc<BridgeStore>,
     checkpoints: Arc<CheckpointStore>,
+    io_semaphore: Arc<tokio::sync::Semaphore>,
     config: RwLock<BridgeConfig>,
     handle: Mutex<Option<ServerHandle>>,
     cached_public_base: RwLock<Option<String>>,
@@ -154,6 +155,7 @@ impl BridgeManager {
                 base_dir,
                 store,
                 checkpoints,
+                io_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
                 config: RwLock::new(BridgeConfig::default()),
                 handle: Mutex::new(None),
                 cached_public_base: RwLock::new(None),
@@ -212,22 +214,27 @@ impl BridgeManager {
             .unwrap_or_else(|e| e.into_inner()) = value;
     }
 
-    /// 构造工具执行上下文（工作区/档位/暂停开关）。
+    pub fn current_workspace(&self) -> Result<Option<PathBuf>, BridgeError> {
+        let cfg = self.config();
+        match cfg.workspace_root.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                Ok(Some(crate::security::validate_workspace_root(raw)?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// 构造工具执行上下文（工作区/档位/暂停开关，共享全局重 IO 信号量）。
     pub fn tool_context(&self) -> Result<ToolContext, BridgeError> {
         let cfg = self.config();
-        let workspace = match cfg.workspace_root.as_deref() {
-            Some(raw) if !raw.trim().is_empty() => {
-                Some(crate::security::validate_workspace_root(raw)?)
-            }
-            _ => None,
-        };
+        let workspace = self.current_workspace()?;
         Ok(ToolContext {
             workspace,
             profile: SecurityProfile::parse(&cfg.security_profile),
             writes_paused: cfg.writes_paused,
             store: Arc::clone(&self.inner.store),
             checkpoints: Arc::clone(&self.inner.checkpoints),
-            io_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            io_semaphore: Arc::clone(&self.inner.io_semaphore),
         })
     }
 
@@ -468,15 +475,22 @@ impl BridgeManager {
     }
 
     pub fn list_checkpoints(&self, limit: usize) -> Result<Vec<CheckpointSummary>, BridgeError> {
-        self.inner.checkpoints.list(limit)
+        let ws = self.current_workspace().ok().flatten();
+        self.inner.checkpoints.list(ws.as_deref(), limit)
     }
 
     pub fn checkpoint_diff(&self, id: &str) -> Result<CheckpointDiff, BridgeError> {
-        self.inner.checkpoints.diff(id)
+        let ws = self
+            .current_workspace()?
+            .ok_or_else(|| BridgeError::Invalid("尚未配置工作区目录".into()))?;
+        self.inner.checkpoints.diff(&ws, id)
     }
 
     pub fn restore_checkpoint(&self, id: &str) -> Result<CheckpointSummary, BridgeError> {
-        let meta = self.inner.checkpoints.restore(id)?;
+        let ws = self
+            .current_workspace()?
+            .ok_or_else(|| BridgeError::Invalid("尚未配置工作区目录".into()))?;
+        let meta = self.inner.checkpoints.restore(&ws, id)?;
         Ok(CheckpointSummary {
             id: meta.id,
             action: meta.action,
@@ -496,5 +510,19 @@ impl BridgeManager {
 impl Default for BridgeManager {
     fn default() -> Self {
         Self::new().expect("failed to initialise default BridgeManager")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_contexts_share_single_io_semaphore() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        let c1 = mgr.tool_context().unwrap();
+        let c2 = mgr.tool_context().unwrap();
+        assert!(Arc::ptr_eq(&c1.io_semaphore, &c2.io_semaphore));
     }
 }

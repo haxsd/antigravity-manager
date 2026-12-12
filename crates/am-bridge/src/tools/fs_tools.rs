@@ -109,7 +109,7 @@ pub fn def_files_patch() -> Value {
     tool_schema(
         "files_patch",
         "精确替换文件片段",
-        "对文本文件做精确片段替换（保留原换行符与 BOM），修改前自动留存可回滚快照。支持单文件（path + edits）或批量多文件（files: [{path, edits}]，上限 10 个文件，一次审批改多文件）。",
+        "对文本文件做精确片段替换（保留原换行符与 BOM），修改前自动留存可回滚快照。支持单文件（path + edits）或批量多文件（files: [{path, edits}]，上限 10 个文件，一次审批改多文件）。所有文件先做全量内存预检；写盘阶段若某个文件失败，会自动回滚本次已成功修改的前序文件。",
         json!({
             "path": {"type": "string", "description": "单文件模式：相对工作区的文件路径"},
             "edits": {
@@ -159,7 +159,7 @@ pub fn def_files_write() -> Value {
     tool_schema(
         "files_write",
         "写入文件",
-        "创建或整体覆盖文本文件（上限 2 MiB），自动创建父目录，修改前留存快照。",
+        "创建或整体覆盖文本文件（上限 2 MiB），自动创建父目录，修改前留存快照。请勿用于 .docx/.pdf 等二进制文档，修改 Word 请用 files_patch_docx。",
         json!({
             "path": {"type": "string"},
             "content": {"type": "string"},
@@ -628,6 +628,56 @@ fn prepare_patch(root: &Path, rel: &str, edits: &[Value]) -> Result<PreparedPatc
     })
 }
 
+/// 阶段二：逐个建快照并写盘；任一文件写入失败时，逆序回滚本次已成功写入的文件。
+fn commit_prepared_patches(
+    checkpoints: &crate::checkpoint::CheckpointStore,
+    root: &Path,
+    prepared: &[PreparedPatch],
+    writer: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<Vec<Value>, String> {
+    let mut results: Vec<Value> = Vec::new();
+    let mut applied: Vec<String> = Vec::new();
+    for p in prepared {
+        let outcome = checkpoints
+            .create(root, &p.target, &p.rel, ChangeAction::Modify)
+            .map_err(|e| e.to_string())
+            .and_then(|checkpoint| {
+                writer(&p.target, p.final_text.as_bytes())
+                    .map_err(|e| format!("写入 {} 失败: {e}", p.rel))?;
+                Ok(checkpoint)
+            });
+        match outcome {
+            Ok(checkpoint) => {
+                applied.push(checkpoint.id.clone());
+                results.push(json!({
+                    "path": p.rel,
+                    "edits_applied": p.edits,
+                    "checkpoint_id": checkpoint.id,
+                    "new_size": p.final_text.len(),
+                }));
+            }
+            Err(err) => {
+                let mut rollback_failures: Vec<String> = Vec::new();
+                for id in applied.iter().rev() {
+                    if let Err(e) = checkpoints.restore(root, id) {
+                        rollback_failures.push(format!("{id}: {e}"));
+                    }
+                }
+                let rolled_back = applied.len() - rollback_failures.len();
+                let mut msg = format!("{err}；已自动回滚 {rolled_back} 个先前已修改的文件");
+                if !rollback_failures.is_empty() {
+                    msg.push_str(&format!(
+                        "，但以下快照回滚失败，请手动检查：{}",
+                        rollback_failures.join("; ")
+                    ));
+                }
+                return Err(msg);
+            }
+        }
+    }
+    Ok(results)
+}
+
 pub async fn files_patch(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, String> {
     ensure_writable(ctx.profile, ctx.writes_paused).map_err(|e| e.to_string())?;
     let root = ctx.workspace_or_err()?.clone();
@@ -670,21 +720,8 @@ pub async fn files_patch(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, 
         prepared.push(prepare_patch(&root, rel, edits)?);
     }
 
-    // 阶段二：全部预检通过后才依次落盘
-    let mut results: Vec<Value> = Vec::new();
-    for p in &prepared {
-        let checkpoint = ctx
-            .checkpoints
-            .create(&p.target, &p.rel, ChangeAction::Modify)
-            .map_err(|e| e.to_string())?;
-        atomic_write(&p.target, p.final_text.as_bytes()).map_err(|e| e.to_string())?;
-        results.push(json!({
-            "path": p.rel,
-            "edits_applied": p.edits,
-            "checkpoint_id": checkpoint.id,
-            "new_size": p.final_text.len(),
-        }));
-    }
+    // 阶段二：全部预检通过后才依次落盘；任一写入失败自动回滚已改文件
+    let results = commit_prepared_patches(&ctx.checkpoints, &root, &prepared, atomic_write)?;
 
     if results.len() == 1 {
         return ok(results.into_iter().next().unwrap_or(Value::Null));
@@ -719,7 +756,7 @@ pub async fn files_write(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, 
     };
     let checkpoint = ctx
         .checkpoints
-        .create(&target, &rel, action)
+        .create(&root, &target, &rel, action)
         .map_err(|e| e.to_string())?;
     atomic_write(&target, content.as_bytes()).map_err(|e| e.to_string())?;
     ok(json!({
@@ -740,31 +777,114 @@ pub async fn files_delete(ctx: &ToolContext, args: &Value) -> Result<ToolOutput,
     }
     let checkpoint = ctx
         .checkpoints
-        .create(&target, &rel, ChangeAction::Delete)
+        .create(&root, &target, &rel, ChangeAction::Delete)
         .map_err(|e| e.to_string())?;
     std::fs::remove_file(&target).map_err(|e| e.to_string())?;
     ok(json!({"path": rel, "deleted": true, "checkpoint_id": checkpoint.id}))
 }
 
 pub async fn checkpoints_manage(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, String> {
+    let root = ctx.workspace_or_err()?.clone();
     let action = str_arg(args, "action").unwrap_or_else(|| "list".into());
     match action.as_str() {
         "list" => {
             let limit = u64_arg(args, "limit", 20).clamp(1, 50) as usize;
-            let items = ctx.checkpoints.list(limit).map_err(|e| e.to_string())?;
+            let items = ctx
+                .checkpoints
+                .list(Some(&root), limit)
+                .map_err(|e| e.to_string())?;
             ok(json!({"checkpoints": items}))
         }
         "diff" => {
             let id = str_arg(args, "id").ok_or("缺少 id")?;
-            let diff = ctx.checkpoints.diff(&id).map_err(|e| e.to_string())?;
+            let diff = ctx
+                .checkpoints
+                .diff(&root, &id)
+                .map_err(|e| e.to_string())?;
             ok(json!(diff))
         }
         "restore" => {
             ensure_writable(ctx.profile, ctx.writes_paused).map_err(|e| e.to_string())?;
             let id = str_arg(args, "id").ok_or("缺少 id")?;
-            let meta = ctx.checkpoints.restore(&id).map_err(|e| e.to_string())?;
+            let meta = ctx
+                .checkpoints
+                .restore(&root, &id)
+                .map_err(|e| e.to_string())?;
             ok(json!({"restored": true, "id": meta.id, "path": meta.rel_path}))
         }
         other => Err(format!("不支持的 action: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(dir: &Path, name: &str, text: &str) -> PreparedPatch {
+        let target = dir.join(name);
+        std::fs::write(&target, "original").unwrap();
+        PreparedPatch {
+            rel: name.to_string(),
+            target,
+            final_text: text.to_string(),
+            edits: 1,
+        }
+    }
+
+    #[test]
+    fn commit_prepared_patches_rolls_back_earlier_files_on_writer_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::checkpoint::CheckpointStore::open(&dir.path().join("data")).unwrap();
+
+        let batch = vec![
+            prepared(&root, "a.txt", "first-new"),
+            prepared(&root, "b.txt", "second-new"),
+        ];
+
+        let err = commit_prepared_patches(&store, &root, &batch, |path, bytes| {
+            if path.ends_with("b.txt") {
+                return Err(std::io::Error::other("disk full"));
+            }
+            std::fs::write(path, bytes)
+        })
+        .unwrap_err();
+
+        assert!(err.contains("写入 b.txt 失败"), "unexpected: {err}");
+        assert!(err.contains("已自动回滚 1 个"), "unexpected: {err}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "original"
+        );
+    }
+
+    #[test]
+    fn commit_prepared_patches_writes_all_files_when_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::checkpoint::CheckpointStore::open(&dir.path().join("data")).unwrap();
+        let batch = vec![
+            prepared(&root, "a.txt", "first-new"),
+            prepared(&root, "b.txt", "second-new"),
+        ];
+
+        let results = commit_prepared_patches(&store, &root, &batch, atomic_write).unwrap();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "first-new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "second-new"
+        );
+        assert_eq!(store.list(Some(&root), 10).unwrap().len(), 2);
     }
 }

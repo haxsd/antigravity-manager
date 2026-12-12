@@ -41,8 +41,8 @@ impl SecurityProfile {
     pub fn tool_count(self) -> usize {
         match self {
             SecurityProfile::ReadOnly => 7,
-            SecurityProfile::Standard => 11,
-            SecurityProfile::Power => 12,
+            SecurityProfile::Standard => 12,
+            SecurityProfile::Power => 13,
         }
     }
 }
@@ -431,8 +431,8 @@ mod tests {
     #[test]
     fn profile_tool_counts() {
         assert_eq!(SecurityProfile::ReadOnly.tool_count(), 7);
-        assert_eq!(SecurityProfile::Standard.tool_count(), 11);
-        assert_eq!(SecurityProfile::Power.tool_count(), 12);
+        assert_eq!(SecurityProfile::Standard.tool_count(), 12);
+        assert_eq!(SecurityProfile::Power.tool_count(), 13);
         assert_eq!(SecurityProfile::parse("POWER"), SecurityProfile::Power);
         assert_eq!(
             SecurityProfile::parse("whatever"),

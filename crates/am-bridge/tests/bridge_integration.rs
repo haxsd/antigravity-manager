@@ -296,8 +296,8 @@ async fn shell_exec_gated_by_profile() {
 #[test]
 fn profile_tool_counts_match_contract() {
     assert_eq!(setup("readonly").manager.tool_defs().len(), 7);
-    assert_eq!(setup("standard").manager.tool_defs().len(), 11);
-    assert_eq!(setup("power").manager.tool_defs().len(), 12);
+    assert_eq!(setup("standard").manager.tool_defs().len(), 12);
+    assert_eq!(setup("power").manager.tool_defs().len(), 13);
 }
 
 #[tokio::test]
@@ -652,9 +652,10 @@ async fn mcp_requires_bearer_and_serves_tools() {
         .unwrap();
     let list_json = body_json(list).await;
     let tools = list_json["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11, "standard 档位应有 11 个工具");
+    assert_eq!(tools.len(), 12, "standard 档位应有 12 个工具");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"files_read_doc"));
+    assert!(names.contains(&"files_patch_docx"));
     assert!(!names.contains(&"shell_exec"));
 
     // tools/call → files_search
@@ -906,4 +907,258 @@ async fn health_endpoint_is_public() {
     assert_eq!(json["ok"], true);
     assert_eq!(json["service"], "antigravity-bridge");
     let _ = body_text;
+}
+
+#[tokio::test]
+async fn files_patch_docx_preserves_assets_and_supports_diff_and_rollback() {
+    use std::io::{Read, Write};
+    let fx = setup("standard");
+    let docx_path = fx.workspace.join("proposal.docx");
+    let orig_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>第一章 </w:t></w:r><w:proofErr w:type="spellStart"/><w:r><w:t>研究意义</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>进度：未开始</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>"#;
+    let styles = b"<w:styles>keep-all-styles</w:styles>";
+    let media = [1u8, 2, 3, 4, 5, 6];
+    let orig_bytes = {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(orig_xml.as_bytes()).unwrap();
+            zw.start_file("word/styles.xml", opts).unwrap();
+            zw.write_all(styles).unwrap();
+            zw.start_file("word/media/pic.bin", opts).unwrap();
+            zw.write_all(&media).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+    std::fs::write(&docx_path, &orig_bytes).unwrap();
+
+    // 1. 只读档位与暂停写入均拒绝
+    let ro_fx = setup("readonly");
+    let ro_ctx = ctx_of(&ro_fx.manager);
+    assert!(call_tool(
+        &ro_ctx,
+        "files_patch_docx",
+        &json!({"path": "proposal.docx", "edits": [{"target": "x", "replacement": "y"}]})
+    )
+    .await
+    .is_err());
+
+    let mut paused_cfg = fx.manager.config();
+    paused_cfg.writes_paused = true;
+    fx.manager.set_config(paused_cfg);
+    assert!(call_tool(
+        &ctx_of(&fx.manager),
+        "files_patch_docx",
+        &json!({"path": "proposal.docx", "edits": [{"target": "研究意义", "replacement": "y"}]})
+    )
+    .await
+    .is_err());
+
+    let mut normal_cfg = fx.manager.config();
+    normal_cfg.writes_paused = false;
+    fx.manager.set_config(normal_cfg);
+    let ctx = ctx_of(&fx.manager);
+
+    // 2. 匹配失败不留快照
+    assert!(call_tool(
+        &ctx,
+        "files_patch_docx",
+        &json!({"path": "proposal.docx", "edits": [{"target": "不存在这段话", "replacement": "y"}]})
+    )
+    .await
+    .is_err());
+    assert!(fx.manager.list_checkpoints(10).unwrap().is_empty());
+
+    // 3. 跨 run + 表格替换 + insert_after
+    let res = output_text(
+        call_tool(
+            &ctx,
+            "files_patch_docx",
+            &json!({
+                "path": "proposal.docx",
+                "edits": [
+                    {"op": "replace", "target": "第一章 研究意义", "replacement": "第一章 选题背景与意义"},
+                    {"op": "replace", "target": "进度：未开始", "replacement": "进度：已完成"},
+                    {"op": "insert_after", "target": "第一章 选题背景与意义", "text": "本节补充国内外研究现状。"}
+                ]
+            }),
+        )
+        .await
+        .unwrap(),
+    );
+    let rv: Value = serde_json::from_str(&res).unwrap();
+    let cp_id = rv["checkpoint_id"].as_str().unwrap().to_string();
+
+    // 验证内容、资源无损
+    let read_back = output_text(
+        call_tool(&ctx, "files_read_doc", &json!({"path": "proposal.docx"}))
+            .await
+            .unwrap(),
+    );
+    assert!(read_back.contains("第一章 选题背景与意义"));
+    assert!(read_back.contains("本节补充国内外研究现状。"));
+    assert!(read_back.contains("进度：已完成"));
+
+    let new_bytes = std::fs::read(&docx_path).unwrap();
+    let mut ar = zip::ZipArchive::new(std::io::Cursor::new(&new_bytes)).unwrap();
+    let mut got_styles = Vec::new();
+    ar.by_name("word/styles.xml")
+        .unwrap()
+        .read_to_end(&mut got_styles)
+        .unwrap();
+    assert_eq!(got_styles, styles);
+    let mut got_media = Vec::new();
+    ar.by_name("word/media/pic.bin")
+        .unwrap()
+        .read_to_end(&mut got_media)
+        .unwrap();
+    assert_eq!(got_media, media);
+
+    // 4. 可读文本 Diff
+    let diff = fx.manager.checkpoint_diff(&cp_id).unwrap();
+    assert!(!diff.diff.contains("[binary]"));
+    assert!(diff.diff.contains("-第一章 研究意义"));
+    assert!(diff.diff.contains("+第一章 选题背景与意义"));
+
+    // 5. 一键回滚完全还原原字节
+    fx.manager.restore_checkpoint(&cp_id).unwrap();
+    assert_eq!(std::fs::read(&docx_path).unwrap(), orig_bytes);
+}
+
+#[tokio::test]
+async fn switching_workspace_isolates_checkpoints() {
+    let fx = setup("standard");
+    let ctx = ctx_of(&fx.manager);
+    let ws1_file = fx.workspace.join("note.txt");
+    std::fs::write(&ws1_file, "before ws1\n").unwrap();
+
+    let res = output_text(
+        call_tool(
+            &ctx,
+            "files_patch",
+            &json!({
+                "path": "note.txt",
+                "edits": [{"target": "before", "replacement": "after"}]
+            }),
+        )
+        .await
+        .unwrap(),
+    );
+    let cp_id = serde_json::from_str::<Value>(&res).unwrap()["checkpoint_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(fx.manager.list_checkpoints(50).unwrap().len(), 1);
+
+    // 切换到另一个工作区目录
+    let ws2 = fx._parent.path().join("workspace-2");
+    std::fs::create_dir_all(&ws2).unwrap();
+    std::fs::write(ws2.join("note.txt"), "ws2 original\n").unwrap();
+    let mut cfg = fx.manager.config();
+    cfg.workspace_root = Some(ws2.to_string_lossy().into_owned());
+    fx.manager.set_config(cfg);
+
+    // 切工作区后：旧快照既不可列举，也不可 diff 或 restore
+    assert!(fx.manager.list_checkpoints(50).unwrap().is_empty());
+    assert!(fx.manager.checkpoint_diff(&cp_id).is_err());
+    assert!(fx.manager.restore_checkpoint(&cp_id).is_err());
+
+    // MCP 侧 checkpoints_manage 同样隔离
+    let ctx2 = ctx_of(&fx.manager);
+    assert!(call_tool(
+        &ctx2,
+        "checkpoints_manage",
+        &json!({"action": "diff", "id": cp_id})
+    )
+    .await
+    .is_err());
+    assert!(call_tool(
+        &ctx2,
+        "checkpoints_manage",
+        &json!({"action": "restore", "id": cp_id})
+    )
+    .await
+    .is_err());
+
+    // 原工作区与新工作区文件均未被篡改
+    assert_eq!(std::fs::read_to_string(&ws1_file).unwrap(), "after ws1\n");
+    assert_eq!(
+        std::fs::read_to_string(ws2.join("note.txt")).unwrap(),
+        "ws2 original\n"
+    );
+}
+
+#[tokio::test]
+async fn files_read_doc_pagination_offset_not_shifted_by_redaction() {
+    use std::io::Write;
+    let fx = setup("readonly");
+    let ctx = ctx_of(&fx.manager);
+
+    // 构造长度 > 500 字符的文档，前 500 字符内含 39 字符的 Google API Key（脱敏后变短为 [REDACTED]）
+    let secret = "AIzaSyABCDEFGHIJKLMNOPQRSTUV1234567890X";
+    let prefix = "A".repeat(100);
+    let mid = "B".repeat(500 - 100 - secret.len());
+    let second_page = "C".repeat(300);
+    let expected_page2_start = "CCCCCCCCCC";
+    let body_text = format!("{prefix}{secret}{mid}{second_page}");
+    assert_eq!(body_text.chars().count(), 800);
+
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>{body_text}</w:t></w:r></w:p>
+</w:body></w:document>"#
+    );
+    let docx_bytes = {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(xml.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+    std::fs::write(fx.workspace.join("paged.docx"), docx_bytes).unwrap();
+
+    let page1_raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read_doc",
+            &json!({"path": "paged.docx", "max_chars": 500, "offset_chars": 0}),
+        )
+        .await
+        .unwrap(),
+    );
+    let page1: Value = serde_json::from_str(&page1_raw).unwrap();
+    assert_eq!(page1["truncated"], json!(true));
+    assert_eq!(page1["next_offset_chars"], json!(500));
+    let content1 = page1["content"].as_str().unwrap();
+    assert!(!content1.contains(secret));
+    assert!(content1.contains("[REDACTED]"));
+
+    let page2_raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read_doc",
+            &json!({"path": "paged.docx", "max_chars": 500, "offset_chars": 500}),
+        )
+        .await
+        .unwrap(),
+    );
+    let page2: Value = serde_json::from_str(&page2_raw).unwrap();
+    let content2 = page2["content"].as_str().unwrap();
+    assert!(
+        content2.starts_with(expected_page2_start),
+        "第 2 页不应重复第 1 页尾部 B 字符，实际开头: {:?}",
+        &content2[..content2.len().min(30)]
+    );
+    assert!(!content2.contains('B'), "第 2 页出现了跨页重复字符 B");
 }

@@ -5,6 +5,66 @@
 
 ---
 
+## v1.2.0 (2026-12-12)
+
+### 中文
+
+**新增：保样式原地修改 Word 文档（`files_patch_docx`）**
+
+- 直接在 `.docx` / `.docm` 上改正文与表格文字，保留原模板样式、页眉页脚、图片与表格边框，不再需要「重新导出干净版本」整篇替换。
+- 支持跨 run / XML fragment 的自动拼接替换（Word 常把一句话拆成多个 `w:r`），以及在指定段落前后插入新段落（自动克隆锚点段落样式与首个 run 的字符格式）、删除段落（遇到分节符或表格单元格唯一段落时改为清空正文以保住结构）。
+- 写前纯内存预检并留存整份原文件快照，支持可读文本 Diff 与一键完整还原。
+- 能力边界已在工具描述与文档中写明：覆盖正文与表格纯文字，不覆盖批注、修订轨迹、超链接目标与复杂域代码。
+- 工具档位：只读 7 / 标准 12 / 全能 13。
+
+**新增：顶栏一键「检查更新」与在线更新通道修复**
+
+- 顶部导航栏右侧新增常驻「检查更新」圆钮，不必再翻到「设置 → 关于」底部；发现新版本时该位置自动变为绿色版本胶囊，下载中显示进度、可一键重启完成更新。
+- 更新弹窗覆盖完整状态：检查中、已是最新、检查失败（带重试与 GitHub 入口）、发现新版（下载 / 进度 / 待重启 / 重启）。
+- **修复更新源地址**：`am-core` 此前仍指向上游 `lbjlaq/Antigravity-Manager` 的独立 tag，导致本仓库发布的新版本永远检测不到；现统一指向本仓库 `haxsd/antigravity-manager` 的 `releases/latest` 通道，与 `tauri.conf.json` 的 updater endpoint 对齐，并新增单测守护不再回退。
+
+**安全与稳定性加固（11 项代码审查修复）**
+
+- 快照跨工作区隔离：快照元数据绑定所属工作区 canonical 路径，切换工作区后旧快照不可列举、不可 diff、不可回滚。
+- I/O 限流真正生效：信号量从每次调用新建改为全进程共享，避免并发请求各自持有一份配额耗尽线程池。
+- OAuth Refresh Token 单事务原子轮换：查询、吊销旧 token、家族状态检查、签发新 token 在同一 SQLite 事务内完成，杜绝并发刷新把已被吊销的家族重新签出新 token。
+- 多文件补丁写盘失败自动回滚：任一文件写盘失败，逆序回滚本次已成功修改的文件，并回报回滚失败项。
+- DOCX 解压防护：限制压缩条目数与 `document.xml` 解压上限（16 MiB），防御高压缩比 ZIP 炸弹。
+- 文档分页偏移修正：按脱敏前的原始字符数推进 `next_offset_chars`，密钥被替换为更短的 `[REDACTED]` 不再导致跨页重复。
+- 429 自动切号落地：配额查询遇 429 / `RESOURCE_EXHAUSTED` 记为限流信号，按 `trigger_on_rate_limit` 开关触发切号，并区分普通网络抖动。
+- 配额字段缺失不再误判耗尽：`None` 视为未知而非 0%，仅对明确有效的百分比触发自动切号。
+- 移除前端残留的多宿主状态与写入不存在字段的 `auto_switch.targets`，消除静默丢配置与架构漂移。
+- 收紧「无损改 Word」「原子批量提交」等超出实现的表述，README 与桥接教程同步更新。
+
+### English
+
+**New: style-preserving in-place Word editing (`files_patch_docx`)**
+
+- Edits body and table text directly inside `.docx` / `.docm` while keeping template styles, headers/footers, images and table borders — no more "re-export a clean copy" workaround.
+- Handles replacements spanning multiple runs / XML fragments (Word often splits one sentence across several `w:r`), plus `insert_after` / `insert_before` (cloning the anchor paragraph's style and first run's character formatting) and `delete_paragraph` (blanking content when a section break or a cell's sole paragraph must survive).
+- Full in-memory pre-check with a whole-file snapshot before writing, readable text diff and one-click restore.
+- Boundaries are documented in the tool description and guides: body and table text only — comments, tracked changes, hyperlink targets and complex fields are not covered.
+- Profiles: read-only 7 / standard 12 / full 13 tools.
+
+**New: one-click update check in the navbar, plus a real update channel fix**
+
+- A persistent "check for updates" button now sits in the top-right navbar instead of hiding at the bottom of Settings → About. When an update exists it becomes a green version pill showing download progress and an one-click restart.
+- The update popover covers every state: checking, up to date, check failed (retry + GitHub), and update available (download / progress / ready / restart).
+- **Fixed the update source**: `am-core` still pointed at the upstream `lbjlaq/Antigravity-Manager` tag, so releases from this repository were never detected. It now targets this repo's `releases/latest` channel, matching the updater endpoint in `tauri.conf.json`, with a unit test guarding against regression.
+
+**Security and stability hardening (11 review findings)**
+
+- Checkpoint workspace isolation: metadata is bound to the owning workspace's canonical path; after switching workspaces old snapshots cannot be listed, diffed or restored.
+- Global I/O semaphore: shared process-wide instead of recreated per call, so concurrent requests can no longer each hold their own quota.
+- Atomic refresh-token rotation in a single SQLite transaction, preventing concurrent refreshes from minting new tokens for an already-revoked family.
+- Automatic rollback for batch patches: if any file fails to write, previously written files in the same call are restored in reverse order.
+- DOCX decompression guards: entry-count and 16 MiB `document.xml` limits block zip bombs.
+- Pagination offset now advances by the pre-redaction character count, so shorter `[REDACTED]` replacements no longer duplicate content across pages.
+- 429 auto-switch implemented: rate-limit signals from quota polling trigger switching per `trigger_on_rate_limit`, distinguished from plain network errors.
+- Missing quota fields are treated as unknown instead of 0%, so auto-switch no longer fires on incomplete data.
+- Removed the leftover multi-host frontend state and the non-existent `auto_switch.targets` field.
+- Tightened "lossless Word editing" / "atomic batch commit" wording across README and guides.
+
 ## v1.1.0 (2026-12-11)
 
 ### 中文

@@ -61,8 +61,8 @@ Open Antigravity Manager → 4th tab **"Bridge"**.
 | Profile | Who it is for | Capability |
 | :--- | :--- | :--- |
 | **Read-only audit** (7 tools) | Let AI read and explain a codebase | View files, read Word/PDF, view images only |
-| **Standard read-write** (11 tools, recommended) | Day-to-day coding and editing | Read/write with automatic snapshots and one-click rollback; no terminal |
-| **Full development** (12 tools) | AI needs to build or run tests | Adds restricted terminal commands (allowlist + directory jail) |
+| **Standard read-write** (12 tools, recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
+| **Full development** (13 tools) | AI needs to build or run tests | Adds restricted terminal commands (allowlist + directory jail) |
 
 > When unsure, use **Standard** — it covers ~95% of real work.
 
@@ -114,13 +114,14 @@ Same flow: **Settings → Connectors / Custom MCP** → address → pairing code
 | Read file | `files_read` | ✅ | ✅ | ✅ | Read text with line numbers, up to 800 lines |
 | Read Word/PDF | `files_read_doc` | ✅ | ✅ | ✅ | **Native `.docx` / `.pdf` extraction**, paginated |
 | View image | `files_read_image` | ✅ | ✅ | ✅ | **Sends png/jpg/webp/gif to the model** (≤4 MiB) |
-| Edit file | `files_patch` | ❌ | ✅ | ✅ | Precise replacement, **multi-file in one batch** |
-| Write file | `files_write` | ❌ | ✅ | ✅ | Create or overwrite a file |
+| Edit file | `files_patch` | ❌ | ✅ | ✅ | Precise replacement, **multi-file batch with pre-check & auto-rollback on write failure** |
+| Edit Word | `files_patch_docx` | ❌ | ✅ | ✅ | **Style-preserving in-place `.docx` edit** for body/table text (keeps styles & images; excludes comments/track-changes/complex fields; full-file snapshot before edit) |
+| Write file | `files_write` | ❌ | ✅ | ✅ | Create or overwrite a plain text file |
 | Delete file | `files_delete` | ❌ | ✅ | ✅ | Delete a file |
 | Snapshots | `checkpoints_manage` | ❌ | ✅ | ✅ | List / inspect / restore snapshots |
 | Run command | `shell_exec` | ❌ | ❌ | ✅ | Restricted terminal (allowlist + jail) |
 
-Tool totals: **7 / 11 / 12**.
+Tool totals: **7 / 12 / 13**.
 
 ---
 

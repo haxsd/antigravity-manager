@@ -271,7 +271,6 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
       },
       auto_switch: {
         enabled: existing?.auto_switch?.enabled ?? false,
-        targets: existing?.auto_switch?.targets ?? ['app', 'ide'],
         trigger_exhaustion_threshold: existing?.auto_switch?.trigger_exhaustion_threshold ?? 5.0,
         trigger_on_rate_limit: existing?.auto_switch?.trigger_on_rate_limit ?? true,
         strategy: effStrategy,

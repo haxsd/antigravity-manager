@@ -35,6 +35,8 @@ impl ChangeAction {
 pub struct CheckpointMeta {
     pub id: String,
     pub action: ChangeAction,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
     pub abs_path: String,
     pub rel_path: String,
     pub existed: bool,
@@ -99,14 +101,18 @@ impl CheckpointStore {
         &self.dir
     }
 
-    /// 修改文件前调用：留存原始内容（若文件不存在则记录 `existed=false`）。
+    /// 修改文件前调用：留存原始内容并绑定所属工作区（若文件不存在则记录 `existed=false`）。
     pub fn create(
         &self,
+        workspace_root: &Path,
         abs_path: &Path,
         rel_path: &str,
         action: ChangeAction,
     ) -> Result<CheckpointMeta, BridgeError> {
         let _guard = self.lock();
+        let canon_ws = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
         let id = format!(
             "{}-{}",
             chrono::Utc::now().format("%Y%m%d%H%M%S"),
@@ -122,6 +128,7 @@ impl CheckpointStore {
         let meta = CheckpointMeta {
             id: id.clone(),
             action,
+            workspace_root: Some(canon_ws.to_string_lossy().into_owned()),
             abs_path: abs_path.to_string_lossy().into_owned(),
             rel_path: rel_path.to_string(),
             existed,
@@ -136,6 +143,37 @@ impl CheckpointStore {
         Ok(meta)
     }
 
+    fn verify_meta_in_workspace(
+        meta: &CheckpointMeta,
+        current_ws: &Path,
+    ) -> Result<PathBuf, BridgeError> {
+        let canon_ws = current_ws
+            .canonicalize()
+            .unwrap_or_else(|_| current_ws.to_path_buf());
+        if let Some(saved_ws) = meta.workspace_root.as_deref() {
+            let saved_path = Path::new(saved_ws);
+            let canon_saved = saved_path
+                .canonicalize()
+                .unwrap_or_else(|_| saved_path.to_path_buf());
+            if canon_saved != canon_ws {
+                return Err(BridgeError::Invalid(
+                    "快照不属于当前工作区，已拒绝访问".into(),
+                ));
+            }
+        } else {
+            // 兼容旧版未记录 workspace_root 的快照：校验其原绝对路径必须在当前工作区内
+            let abs = Path::new(&meta.abs_path);
+            let canon_abs = abs.canonicalize().unwrap_or_else(|_| abs.to_path_buf());
+            if !canon_abs.starts_with(&canon_ws) {
+                return Err(BridgeError::Invalid(
+                    "旧快照目标路径不在当前工作区内，已拒绝访问".into(),
+                ));
+            }
+        }
+        crate::security::resolve_workspace_path(&canon_ws, &meta.rel_path, true)
+            .map_err(|e| BridgeError::Invalid(format!("快照路径校验失败: {e}")))
+    }
+
     fn load_meta(&self, id: &str) -> Result<CheckpointMeta, BridgeError> {
         validate_checkpoint_id(id)?;
         let path = self.dir.join(format!("{id}.meta.json"));
@@ -144,7 +182,15 @@ impl CheckpointStore {
         Ok(serde_json::from_slice(&raw)?)
     }
 
-    pub fn list(&self, limit: usize) -> Result<Vec<CheckpointSummary>, BridgeError> {
+    /// 列出属于当前工作区的变更快照（未选择工作区时返回空列表）。
+    pub fn list(
+        &self,
+        current_ws: Option<&Path>,
+        limit: usize,
+    ) -> Result<Vec<CheckpointSummary>, BridgeError> {
+        let Some(ws) = current_ws else {
+            return Ok(Vec::new());
+        };
         let _guard = self.lock();
         let mut items: Vec<CheckpointMeta> = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
@@ -154,7 +200,9 @@ impl CheckpointStore {
                 if let Ok(raw) = std::fs::read(entry.path()) {
                     if let Ok(meta) = serde_json::from_slice::<CheckpointMeta>(&raw) {
                         let _ = id;
-                        items.push(meta);
+                        if Self::verify_meta_in_workspace(&meta, ws).is_ok() {
+                            items.push(meta);
+                        }
                     }
                 }
             }
@@ -174,38 +222,53 @@ impl CheckpointStore {
             .collect())
     }
 
-    /// 生成快照与当前磁盘状态的统一 Diff。
-    pub fn diff(&self, id: &str) -> Result<CheckpointDiff, BridgeError> {
+    /// 生成快照与当前磁盘状态的统一 Diff（强校验当前工作区归属）。
+    pub fn diff(&self, current_ws: &Path, id: &str) -> Result<CheckpointDiff, BridgeError> {
         let meta = self.load_meta(id)?;
+        let verified_target = Self::verify_meta_in_workspace(&meta, current_ws)?;
         let before = if meta.existed {
             std::fs::read(self.dir.join(format!("{id}.bak"))).unwrap_or_default()
         } else {
             Vec::new()
         };
-        let after = std::fs::read(&meta.abs_path).unwrap_or_default();
+        let after = std::fs::read(&verified_target).unwrap_or_default();
 
         let before_text = String::from_utf8(before.clone());
         let after_text = String::from_utf8(after.clone());
 
         let (diff, truncated) = match (before_text, after_text) {
-            (Ok(b), Ok(a)) => {
-                let rendered = render_simple_diff(&meta.rel_path, &b, &a);
-                let truncated = rendered.chars().count() > MAX_DIFF_HEAD_CHARS;
-                let mut out: String = rendered.chars().take(MAX_DIFF_HEAD_CHARS).collect();
-                if truncated {
-                    out.push_str("\n... [diff truncated]");
+            (Ok(b), Ok(a)) => render_truncated_diff(&meta.rel_path, &b, &a),
+            _ => {
+                let lower = meta.rel_path.to_ascii_lowercase();
+                if lower.ends_with(".docx") || lower.ends_with(".docm") {
+                    if let (Ok(b), Ok(a)) = (
+                        crate::tools::doc_tools::extract_docx_bytes(&before, true),
+                        crate::tools::doc_tools::extract_docx_bytes(&after, true),
+                    ) {
+                        render_truncated_diff(&meta.rel_path, &b, &a)
+                    } else {
+                        (
+                            format!(
+                                "[binary] {}: {} bytes -> {} bytes",
+                                meta.rel_path,
+                                before.len(),
+                                after.len()
+                            ),
+                            false,
+                        )
+                    }
+                } else {
+                    (
+                        format!(
+                            "[binary] {}: {} bytes -> {} bytes",
+                            meta.rel_path,
+                            before.len(),
+                            after.len()
+                        ),
+                        false,
+                    )
                 }
-                (out, truncated)
             }
-            _ => (
-                format!(
-                    "[binary] {}: {} bytes -> {} bytes",
-                    meta.rel_path,
-                    before.len(),
-                    after.len()
-                ),
-                false,
-            ),
         };
         Ok(CheckpointDiff {
             id: meta.id,
@@ -216,11 +279,11 @@ impl CheckpointStore {
         })
     }
 
-    /// 原子回滚到快照状态。
-    pub fn restore(&self, id: &str) -> Result<CheckpointMeta, BridgeError> {
+    /// 原子回滚到快照状态（强校验当前工作区归属，防止跨工作区覆盖）。
+    pub fn restore(&self, current_ws: &Path, id: &str) -> Result<CheckpointMeta, BridgeError> {
         let _guard = self.lock();
         let meta = self.load_meta(id)?;
-        let target = PathBuf::from(&meta.abs_path);
+        let target = Self::verify_meta_in_workspace(&meta, current_ws)?;
         if meta.existed {
             let backup_path = self.dir.join(format!("{id}.bak"));
             let bytes = std::fs::read(&backup_path)?;
@@ -285,6 +348,17 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
             Err(e)
         }
     }
+}
+
+/// 截断过长的文本 Diff。
+fn render_truncated_diff(rel_path: &str, before: &str, after: &str) -> (String, bool) {
+    let rendered = render_simple_diff(rel_path, before, after);
+    let truncated = rendered.chars().count() > MAX_DIFF_HEAD_CHARS;
+    let mut out: String = rendered.chars().take(MAX_DIFF_HEAD_CHARS).collect();
+    if truncated {
+        out.push_str("\n... [diff truncated]");
+    }
+    (out, truncated)
 }
 
 /// 简化的行级 Diff（不做 LCS，仅按行做前缀/后缀裁剪，输出可读摘要）。
@@ -359,17 +433,19 @@ mod tests {
         let file = work.join("a.txt");
         std::fs::write(&file, "original\n").unwrap();
 
-        let meta = store.create(&file, "a.txt", ChangeAction::Modify).unwrap();
+        let meta = store
+            .create(&work, &file, "a.txt", ChangeAction::Modify)
+            .unwrap();
         assert!(meta.existed);
         std::fs::write(&file, "changed\nline2\n").unwrap();
 
-        let diff = store.diff(&meta.id).unwrap();
+        let diff = store.diff(&work, &meta.id).unwrap();
         assert!(diff.diff.contains("-original"));
         assert!(diff.diff.contains("+changed"));
 
-        store.restore(&meta.id).unwrap();
+        store.restore(&work, &meta.id).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
-        assert_eq!(store.list(10).unwrap().len(), 1);
+        assert_eq!(store.list(Some(&work), 10).unwrap().len(), 1);
     }
 
     #[test]
@@ -380,11 +456,11 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let file = work.join("new.txt");
         let meta = store
-            .create(&file, "new.txt", ChangeAction::Create)
+            .create(&work, &file, "new.txt", ChangeAction::Create)
             .unwrap();
         assert!(!meta.existed);
         std::fs::write(&file, "hello").unwrap();
-        store.restore(&meta.id).unwrap();
+        store.restore(&work, &meta.id).unwrap();
         assert!(!file.exists());
     }
 
@@ -392,12 +468,14 @@ mod tests {
     fn invalid_checkpoint_id_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
         assert!(validate_checkpoint_id("").is_err());
         assert!(validate_checkpoint_id("../foo").is_err());
         assert!(validate_checkpoint_id("a/b").is_err());
         assert!(validate_checkpoint_id("a\\b").is_err());
         assert!(validate_checkpoint_id(&"x".repeat(81)).is_err());
-        assert!(store.diff("../../etc/passwd").is_err());
+        assert!(store.diff(&work, "../../etc/passwd").is_err());
         assert!(validate_checkpoint_id("20260101-abc_DEF").is_ok());
     }
 
@@ -409,9 +487,74 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let file = work.join("b.bin");
         std::fs::write(&file, [0u8, 159, 146, 150]).unwrap();
-        let meta = store.create(&file, "b.bin", ChangeAction::Modify).unwrap();
+        let meta = store
+            .create(&work, &file, "b.bin", ChangeAction::Modify)
+            .unwrap();
         std::fs::write(&file, [1u8, 2, 3]).unwrap();
-        let diff = store.diff(&meta.id).unwrap();
+        let diff = store.diff(&work, &meta.id).unwrap();
         assert!(diff.diff.contains("[binary]"));
+    }
+
+    #[test]
+    fn diff_renders_readable_text_for_docx() {
+        use std::io::Write;
+        let make_docx = |body: &str| {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut buf);
+                let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+                zw.start_file("word/document.xml", opts).unwrap();
+                let xml = format!(
+                    r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{body}</w:t></w:r></w:p></w:body></w:document>"#
+                );
+                zw.write_all(xml.as_bytes()).unwrap();
+                zw.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("paper.docx");
+        std::fs::write(&file, make_docx("初稿内容")).unwrap();
+        let meta = store
+            .create(&work, &file, "paper.docx", ChangeAction::Modify)
+            .unwrap();
+        std::fs::write(&file, make_docx("修订后内容")).unwrap();
+        let diff = store.diff(&work, &meta.id).unwrap();
+        assert!(!diff.diff.contains("[binary]"));
+        assert!(diff.diff.contains("-初稿内容"));
+        assert!(diff.diff.contains("+修订后内容"));
+    }
+
+    #[test]
+    fn cross_workspace_checkpoint_is_isolated_and_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let ws1 = dir.path().join("ws1");
+        let ws2 = dir.path().join("ws2");
+        std::fs::create_dir_all(&ws1).unwrap();
+        std::fs::create_dir_all(&ws2).unwrap();
+
+        let f1 = ws1.join("secret.txt");
+        std::fs::write(&f1, "v1").unwrap();
+        let meta = store
+            .create(&ws1, &f1, "secret.txt", ChangeAction::Modify)
+            .unwrap();
+        std::fs::write(&f1, "v2").unwrap();
+
+        // 切到 ws2 后：list 为空，diff / restore 均报错且 ws1 文件不被修改
+        assert!(store.list(None, 10).unwrap().is_empty());
+        assert!(store.list(Some(&ws2), 10).unwrap().is_empty());
+        assert!(store.diff(&ws2, &meta.id).is_err());
+        assert!(store.restore(&ws2, &meta.id).is_err());
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "v2");
+
+        // 切回 ws1 可正常恢复
+        assert_eq!(store.list(Some(&ws1), 10).unwrap().len(), 1);
+        store.restore(&ws1, &meta.id).unwrap();
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "v1");
     }
 }

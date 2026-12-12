@@ -140,9 +140,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
   const [hostAccounts, setHostAccounts] = useState<Record<HostTarget, HostAccountItem>>(() => ({
     app: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: 0, gemini: 0, active: false },
-    ide: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: 0, gemini: 0, active: false },
-    plugin: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: 0, gemini: 0, active: false },
-    cli: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: 0, gemini: 0, active: false },
   }));
 
   const [availableAccounts, setAvailableAccounts] = useState<CandidateAccount[]>([]);

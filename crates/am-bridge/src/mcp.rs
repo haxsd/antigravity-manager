@@ -416,6 +416,7 @@ fn instructions(ctx: &tools::ToolContext) -> String {
     s.push_str("Guidance:\n");
     s.push_str("- Prefer files_search / files_read to inspect code; use workspace_info first in unfamiliar repos.\n");
     s.push_str("- For .docx / .pdf use files_read_doc (native text extraction); scanned PDFs may return no text.\n");
+    s.push_str("- To edit .docx Word documents in place while preserving template styles/tables/images, use files_patch_docx (body & table text only; not for comments/track-changes/complex fields; auto-snapshotted).\n");
     s.push_str("- For images (.png/.jpg/.webp/.gif) use files_read_image (returns native image content).\n");
     s.push_str("- To reduce confirmation prompts when editing multiple files, batch them in one files_patch(files=[...]) call.\n");
     s.push_str("- After edits use checkpoints_manage(action=\"diff\"|\"restore\") to inspect or roll back.\n");

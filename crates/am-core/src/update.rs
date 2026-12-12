@@ -3,15 +3,15 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 同仓库独立发布 Tag（与主分支 releases/latest 完全隔离）
-pub const RELEASE_TAG: &str = "antigravity-manager";
+/// 本仓库正式发布通道（与 `tauri.conf.json` 的 `plugins.updater.endpoints` 对齐）
+pub const RELEASE_TAG: &str = "latest";
 pub const HOMEBREW_CASK_NAME: &str = "antigravity-manager";
 pub const UPDATER_JSON_URL: &str =
-    "https://github.com/lbjlaq/Antigravity-Manager/releases/download/antigravity-manager/updater.json";
-const GITHUB_TAG_RELEASE_API: &str =
-    "https://api.github.com/repos/lbjlaq/Antigravity-Manager/releases/tags/antigravity-manager";
-const GITHUB_TAG_RELEASE_PAGE: &str =
-    "https://github.com/lbjlaq/Antigravity-Manager/releases/tag/antigravity-manager";
+    "https://github.com/haxsd/antigravity-manager/releases/latest/download/latest.json";
+const GITHUB_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/haxsd/antigravity-manager/releases/latest";
+const GITHUB_LATEST_RELEASE_PAGE: &str =
+    "https://github.com/haxsd/antigravity-manager/releases/latest";
 
 /// 当前安装来源通道，用于决定热更新方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -313,11 +313,19 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo> {
                     .trim_start_matches('V')
                     .to_string();
                 let has_update = is_newer_version(&current_clean, &latest_clean);
+                let download_url = if latest_clean.is_empty() {
+                    GITHUB_LATEST_RELEASE_PAGE.to_string()
+                } else {
+                    format!(
+                        "https://github.com/haxsd/antigravity-manager/releases/tag/v{}",
+                        latest_clean
+                    )
+                };
                 return Ok(UpdateInfo {
                     current_version: current_clean,
                     latest_version: latest_clean,
                     has_update,
-                    download_url: GITHUB_TAG_RELEASE_PAGE.to_string(),
+                    download_url,
                     release_notes: manifest.notes.unwrap_or_default(),
                     published_at: manifest.pub_date.unwrap_or_default(),
                     install_channel,
@@ -326,9 +334,9 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo> {
         }
     }
 
-    // 2. 降级查询 GitHub Releases Tag API
+    // 2. 降级查询 GitHub Releases 最新正式版 API
     let res = client
-        .get(GITHUB_TAG_RELEASE_API)
+        .get(GITHUB_LATEST_RELEASE_API)
         .timeout(Duration::from_secs(12))
         .header(reqwest::header::USER_AGENT, &ua)
         .header("Accept", "application/vnd.github+json")
@@ -338,8 +346,7 @@ pub async fn check_for_updates(current_version: &str) -> Result<UpdateInfo> {
 
     if !res.status().is_success() {
         anyhow::bail!(
-            "Release tag '{}' not found or unavailable (HTTP {})",
-            RELEASE_TAG,
+            "Latest release not found or unavailable (HTTP {})",
             res.status()
         );
     }
@@ -385,6 +392,17 @@ mod tests {
             extract_release_semver("Antigravity Manager (v2.3.4)"),
             "2.3.4"
         );
+    }
+
+    #[test]
+    fn update_endpoints_point_to_fork_repo() {
+        assert!(UPDATER_JSON_URL.contains("haxsd/antigravity-manager"));
+        assert!(UPDATER_JSON_URL.ends_with("/releases/latest/download/latest.json"));
+        assert!(!UPDATER_JSON_URL.contains("lbjlaq"));
+        assert!(!GITHUB_LATEST_RELEASE_API.contains("lbjlaq"));
+        assert!(GITHUB_LATEST_RELEASE_API.contains("haxsd/antigravity-manager"));
+        assert!(is_newer_version("1.1.0", "1.2.0"));
+        assert!(!is_newer_version("1.2.0", "1.2.0"));
     }
 
     #[test]

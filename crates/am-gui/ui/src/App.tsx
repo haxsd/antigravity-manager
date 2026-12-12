@@ -87,9 +87,17 @@ export function App() {
     ) {
       setUpdatePopoverOpen(true);
     }
-    if (snap.phase === 'idle' || snap.phase === 'up_to_date') {
+    // 仅 idle 时收起弹窗：手动检查得到的「已是最新」必须留在弹窗里展示
+    if (snap.phase === 'idle') {
       setUpdatePopoverOpen(false);
     }
+  }, []);
+
+  const handleManualUpdateCheck = useCallback(() => {
+    setUpdatePopoverOpen(true);
+    void api.checkForUpdates().catch(() => {
+      // 错误状态已由 Rust UpdateController 通过 updater://state 广播
+    });
   }, []);
 
   const handleUpdateDownload = useCallback((forceNative = false) => {
@@ -391,19 +399,19 @@ export function App() {
         onLanguageChange={handleLanguageChange}
         updateState={updateState}
         onUpdatePillClick={() => setUpdatePopoverOpen((v) => !v)}
+        onCheckUpdate={handleManualUpdateCheck}
       />
 
-      {updateState && (
-        <UpdatePopover
-          lang={lang}
-          state={updateState}
-          open={updatePopoverOpen}
-          onClose={handleUpdateClose}
-          onDownload={handleUpdateDownload}
-          onRestart={handleUpdateRestart}
-          onSkip={handleUpdateSkip}
-        />
-      )}
+      <UpdatePopover
+        lang={lang}
+        state={updateState}
+        open={updatePopoverOpen}
+        onClose={handleUpdateClose}
+        onDownload={handleUpdateDownload}
+        onRestart={handleUpdateRestart}
+        onSkip={handleUpdateSkip}
+        onCheckUpdate={handleManualUpdateCheck}
+      />
 
       {/* 菜单栏下方内容画布 */}
       <main className="app-scroll flex-1 overflow-y-auto px-4 py-2 relative">

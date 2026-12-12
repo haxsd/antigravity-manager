@@ -101,7 +101,6 @@ export interface QuotaPollingConfig {
 
 export interface AutoSwitchConfig {
   enabled: boolean;
-  targets: string[];
   trigger_exhaustion_threshold: number;
   trigger_on_rate_limit: boolean;
   strategy: string;
@@ -838,7 +837,7 @@ export const api = {
         workspace_root: config.workspace_root ?? null,
         security_profile: config.security_profile,
         writes_paused: config.writes_paused,
-        tool_count: config.security_profile === 'readonly' ? 7 : config.security_profile === 'power' ? 12 : 11,
+        tool_count: config.security_profile === 'readonly' ? 7 : config.security_profile === 'power' ? 13 : 12,
       };
       return MOCK_BRIDGE_STATUS;
     }
@@ -952,7 +951,7 @@ let MOCK_BRIDGE_STATUS: BridgeStatus = {
   workspace_root: null,
   security_profile: 'standard',
   writes_paused: false,
-  tool_count: 11,
+  tool_count: 12,
   public_base_url: null,
   mcp_endpoint: null,
   active_grants: 0,

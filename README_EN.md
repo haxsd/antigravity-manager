@@ -32,7 +32,7 @@ A multi-account switcher & built-in remote MCP bridge for the **Antigravity desk
 
 - **Connect Web AI to a Local Folder**: Guided 3-step setup lets Gemini / Claude on the web safely read and write one folder you choose.
 - **Native Documents & Images**: Built-in `.docx` / `.pdf` text extraction (paginated) and direct image viewing (`png` / `jpg` / `webp` / `gif`).
-- **Three Permission Profiles & Batch Patches**: Read-only (7 tools) / Standard read-write (11 tools, recommended) / Full dev (12 tools), plus atomic multi-file patches.
+- **Three Profiles & Style-Preserving Word Edits**: Read-only (7 tools) / Standard read-write (12 tools, recommended) / Full dev (13 tools), with multi-file text patches (full pre-check + automatic rollback on write failure) and style-preserving in-place `.docx` edits for body/table text (preserves styles, headers/footers, and images; excludes comments/track-changes/complex fields, with full original-file checkpoints for one-click restore).
 - **Snapshot & One-Click Rollback**: Every write is snapshotted first with coloured diffs, one-click restore, and instant client revocation.
 
 ## Download & Install

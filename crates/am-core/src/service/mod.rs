@@ -4,13 +4,45 @@ use crate::quota::QuotaClient;
 use crate::storage::StorageManager;
 use crate::strategy::{AccountSelectionFilter, ModelPoolPreference, SwitchStrategy};
 use crate::switcher::SwitchEngine;
-use crate::types::Account;
+use crate::types::{Account, QuotaSummary};
 use anyhow::Result;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{info, warn};
+
+/// 判断配额拉取的临时错误是否明确属于 429 / 限流信号（区分普通网络抖动与真实限流）。
+fn is_rate_limit_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("429")
+        || lower.contains("resource_exhausted")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+}
+
+/// 仅在已获取到有效百分比时判定耗尽；缺失字段（`None`）视为未知，不误判为 0% 耗尽。
+fn evaluate_quota_exhausted(quota: &QuotaSummary, pool: &str, threshold_pct: f64) -> bool {
+    let pool = pool.to_ascii_lowercase();
+    if pool == "claude" {
+        quota
+            .claude_percentage
+            .is_some_and(|pct| pct <= threshold_pct)
+    } else if pool == "gemini" {
+        quota
+            .gemini_percentage
+            .is_some_and(|pct| pct <= threshold_pct)
+    } else {
+        match (quota.gemini_percentage, quota.claude_percentage) {
+            (Some(g), Some(c)) => g.min(c) <= threshold_pct,
+            (Some(g), None) => g <= threshold_pct,
+            (None, Some(c)) => c <= threshold_pct,
+            (None, None) => false,
+        }
+    }
+}
 
 /// 后台智能守护服务 (负责 AT 惰性保鲜、配额轮询与耗尽自动切号)
 pub struct CoreDaemonService {
@@ -19,6 +51,8 @@ pub struct CoreDaemonService {
     quota_client: Arc<QuotaClient>,
     running: Arc<AtomicBool>,
     wakeup: Arc<Notify>,
+    /// 记录最近一轮配额查询遭遇 429/限流的账号邮箱（小写归一化），查询恢复后自动清除
+    rate_limited_accounts: Mutex<HashSet<String>>,
 }
 
 impl CoreDaemonService {
@@ -41,7 +75,29 @@ impl CoreDaemonService {
             quota_client,
             running: Arc::new(AtomicBool::new(false)),
             wakeup: Arc::new(Notify::new()),
+            rate_limited_accounts: Mutex::new(HashSet::new()),
         }
+    }
+
+    fn mark_rate_limited(&self, email: &str) {
+        self.rate_limited_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(email.to_ascii_lowercase());
+    }
+
+    fn clear_rate_limited(&self, email: &str) {
+        self.rate_limited_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&email.to_ascii_lowercase());
+    }
+
+    fn is_account_rate_limited(&self, email: &str) -> bool {
+        self.rate_limited_accounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&email.to_ascii_lowercase())
     }
 
     /// 返回配置变更唤醒句柄（保存设置后调用 `notify_one()` 立即重算调度周期，无需 60s 忙等轮询）
@@ -140,31 +196,28 @@ impl CoreDaemonService {
                 break 'client;
             };
 
-            // 检查额度是否低于阈值 (统一 0.0 ~ 100.0 百分制)
-            let mut is_exhausted = false;
-            if let Some(quota) = &current_account.quota {
-                let pool = cfg.pool.to_lowercase();
-                let pct = if pool == "claude" {
-                    quota.claude_percentage.unwrap_or(0.0)
-                } else if pool == "gemini" {
-                    quota.gemini_percentage.unwrap_or(0.0)
+            // 检查额度是否低于阈值（仅对明确有效的百分比判定，缺失字段不误判为耗尽）
+            let is_exhausted = current_account
+                .quota
+                .as_ref()
+                .is_some_and(|q| evaluate_quota_exhausted(q, &cfg.pool, threshold_pct));
+            // 检查是否触发 429 / 限流切号
+            let is_rate_limited =
+                cfg.trigger_on_rate_limit && self.is_account_rate_limited(&current_account.email);
+
+            if is_exhausted || is_rate_limited {
+                let trigger_reason = if is_rate_limited && !is_exhausted {
+                    format!(
+                        "Client active account {} hit rate limit (429)",
+                        current_email
+                    )
                 } else {
-                    quota
-                        .gemini_percentage
-                        .unwrap_or(0.0)
-                        .min(quota.claude_percentage.unwrap_or(0.0))
+                    format!(
+                        "Client active account {} quota exhausted (<= {:.1}%)",
+                        current_email, threshold_pct
+                    )
                 };
-
-                if pct <= threshold_pct {
-                    is_exhausted = true;
-                }
-            }
-
-            if is_exhausted {
-                info!(
-                    "Client active account {} quota exhausted (<= {:.1}%), selecting replacement...",
-                    current_email, threshold_pct
-                );
+                info!("{trigger_reason}, selecting replacement...");
 
                 let strategy_type: SwitchStrategy =
                     cfg.strategy.parse().unwrap_or(SwitchStrategy::MaxQuota);
@@ -198,12 +251,15 @@ impl CoreDaemonService {
                         .map_err(|e| anyhow::anyhow!("Switch join error: {}", e))??;
                         SwitchEngine::invalidate_active_hosts_cache();
                         let _ = self.storage.set_active_account_id("app", &next_account.id);
+                        self.clear_rate_limited(&current_account.email);
 
                         if cfg.desktop_notification {
-                            Self::send_desktop_notification(
-                                "Antigravity 自动切号",
-                                &format!("客户端额度耗尽，已自动切至 {}", next_account.email),
-                            );
+                            let body = if is_rate_limited && !is_exhausted {
+                                format!("客户端触发 429 限流，已自动切至 {}", next_account.email)
+                            } else {
+                                format!("客户端额度耗尽，已自动切至 {}", next_account.email)
+                            };
+                            Self::send_desktop_notification("Antigravity 自动切号", &body);
                         }
                     }
                 }
@@ -404,21 +460,94 @@ impl CoreDaemonService {
                         (project, tier, raw, quota)
                     }
                 };
-            if let crate::quota::QuotaFetchResult::Success(mut summary) = result {
-                if summary.subscription_tier.is_none() {
-                    summary.subscription_tier = fetched_tier
-                        .or_else(|| acc.quota.as_ref().and_then(|q| q.subscription_tier.clone()));
+            match result {
+                crate::quota::QuotaFetchResult::Success(mut summary) => {
+                    self.clear_rate_limited(&acc.email);
+                    if summary.subscription_tier.is_none() {
+                        summary.subscription_tier = fetched_tier.or_else(|| {
+                            acc.quota.as_ref().and_then(|q| q.subscription_tier.clone())
+                        });
+                    }
+                    if summary.raw_tier.is_none() {
+                        summary.raw_tier = fetched_raw_tier
+                            .or_else(|| acc.quota.as_ref().and_then(|q| q.raw_tier.clone()));
+                    }
+                    acc.quota = Some(summary);
+                    acc.token.project_id = pid;
+                    let _ = self.storage.save_account(&acc);
                 }
-                if summary.raw_tier.is_none() {
-                    summary.raw_tier = fetched_raw_tier
-                        .or_else(|| acc.quota.as_ref().and_then(|q| q.raw_tier.clone()));
+                crate::quota::QuotaFetchResult::TransientError(msg) => {
+                    if is_rate_limit_error(&msg) {
+                        warn!("Quota poll hit rate limit for {}: {}", acc.email, msg);
+                        self.mark_rate_limited(&acc.email);
+                    }
                 }
-                acc.quota = Some(summary);
-                acc.token.project_id = pid;
-                let _ = self.storage.save_account(&acc);
+                crate::quota::QuotaFetchResult::NeedDisable { .. } => {}
             }
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quota_with(gemini: Option<f64>, claude: Option<f64>) -> QuotaSummary {
+        QuotaSummary {
+            gemini_percentage: gemini,
+            claude_percentage: claude,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn missing_quota_fields_never_trigger_exhaustion() {
+        let all_none = quota_with(None, None);
+        assert!(!evaluate_quota_exhausted(&all_none, "balanced", 5.0));
+        assert!(!evaluate_quota_exhausted(&all_none, "gemini", 5.0));
+        assert!(!evaluate_quota_exhausted(&all_none, "claude", 5.0));
+
+        let only_gemini_healthy = quota_with(Some(42.0), None);
+        assert!(!evaluate_quota_exhausted(
+            &only_gemini_healthy,
+            "balanced",
+            5.0
+        ));
+        assert!(!evaluate_quota_exhausted(
+            &only_gemini_healthy,
+            "claude",
+            5.0
+        ));
+        assert!(!evaluate_quota_exhausted(
+            &only_gemini_healthy,
+            "gemini",
+            5.0
+        ));
+
+        let only_claude_low = quota_with(None, Some(3.0));
+        assert!(evaluate_quota_exhausted(&only_claude_low, "balanced", 5.0));
+        assert!(evaluate_quota_exhausted(&only_claude_low, "claude", 5.0));
+        assert!(!evaluate_quota_exhausted(&only_claude_low, "gemini", 5.0));
+
+        let both_present = quota_with(Some(80.0), Some(10.0));
+        assert!(!evaluate_quota_exhausted(&both_present, "balanced", 5.0));
+        assert!(evaluate_quota_exhausted(&both_present, "balanced", 10.0));
+    }
+
+    #[test]
+    fn rate_limit_error_detection_separates_429_from_network_errors() {
+        assert!(is_rate_limit_error(
+            "Status 429 Too Many Requests: slow down"
+        ));
+        assert!(is_rate_limit_error("RESOURCE_EXHAUSTED: quota exceeded"));
+        assert!(is_rate_limit_error("upstream rate limit reached"));
+
+        assert!(!is_rate_limit_error(
+            "Status 502 Bad Gateway: upstream error"
+        ));
+        assert!(!is_rate_limit_error("connection reset by peer"));
+        assert!(!is_rate_limit_error("operation timed out"));
     }
 }
