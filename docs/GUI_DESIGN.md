@@ -1,5 +1,10 @@
 # Antigravity Manager GUI 设计与产品架构规范 (Apple HIG 级)
 
+> [!IMPORTANT]
+> **历史设计参考**：本仓库是 Antigravity Manager 的「仅 Antigravity 桌面客户端（Classic App）」精简分叉，
+> 当前只支持 Classic App 单一宿主（`SwitchEngine::switch_classic_app`），不支持 IDE、ACP 插件与 CLI 宿主。
+> 下文中出现的 IDE / ACP 插件 / CLI 四宿主相关章节仅作为历史设计稿保留，**不代表当前实现**。
+
 ## 1. 产品定位与整体架构
 
 Antigravity Manager 桌面客户端 (`am-gui`) 是专为专业开发者打造的轻量化 Google AI 账号多端管理器与本地推理用量监控中心。

@@ -15,10 +15,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+/// 本地会话根目录。默认只扫描 Classic App（`~/.gemini/antigravity`）。
+/// 已裁剪的 IDE / CLI 宿主目录仅在显式设置 `AM_INCLUDE_LEGACY_HOST_STATS=1`
+/// 时参与统计（用于历史数据迁移/核对），避免默认扫描无关且可能重复的数据。
 fn session_roots(home: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ["antigravity", "antigravity-ide", "antigravity-cli"]
-        .into_iter()
-        .map(|name| home.join(".gemini").join(name))
+    let include_legacy = std::env::var("AM_INCLUDE_LEGACY_HOST_STATS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let names: &[&str] = if include_legacy {
+        &["antigravity", "antigravity-ide", "antigravity-cli"]
+    } else {
+        &["antigravity"]
+    };
+    names.iter().map(|name| home.join(".gemini").join(name))
 }
 
 #[derive(Default)]
@@ -273,12 +282,8 @@ impl StatsEngine {
                 }
             }
         }
-        if active_ide_email.is_empty() {
-            active_ide_email = accounts
-                .first()
-                .map(|a| a.email.clone())
-                .unwrap_or_default();
-        }
+        // 无法识别活跃账号时保留为空，后续归因为“未识别账号”，
+        // 不再回退到账号池首个账号（避免把用量错误归给某个真实账号）。
 
         // 2. 从 conversation_summaries.db 提取会话元数据映射
         let mut active_session_id = String::new();
@@ -1112,14 +1117,22 @@ impl StatsEngine {
             });
         }
         let acc_info = account_map.get(group_email);
+        // 未知账号统一归因为 unattributed，不借用任何真实账号身份
+        let is_attributed = acc_info.is_some();
+        let (q5h_pct, q5h_reset, q7d_pct, q7d_reset) = match acc_info {
+            Some(a) => Self::account_window_quotas(a),
+            None => (None, None, None, None),
+        };
         by_account.push(AccountUsageGroup {
             account_id: acc_info
                 .map(|a| a.id.clone())
-                .unwrap_or_else(|| "ide_active".to_string()),
-            email: group_email.to_string(),
-            tags: acc_info
-                .map(|a| a.tags.clone())
-                .unwrap_or_else(|| vec!["🌟 IDE 主力".to_string()]),
+                .unwrap_or_else(|| "unattributed".to_string()),
+            email: if is_attributed {
+                group_email.to_string()
+            } else {
+                "unattributed".to_string()
+            },
+            tags: acc_info.map(|a| a.tags.clone()).unwrap_or_default(),
             total_requests: report.total_requests,
             new_input_tokens: report.total_prompt_tokens,
             cached_tokens: report.total_cached_tokens,
@@ -1129,17 +1142,15 @@ impl StatsEngine {
             estimated_cost_usd: report.total_estimated_cost_usd,
             quota_gemini_pct: acc_info
                 .and_then(|a| a.quota.as_ref())
-                .and_then(|q| q.gemini_percentage)
-                .or(Some(100.0)),
+                .and_then(|q| q.gemini_percentage),
             quota_claude_pct: acc_info
                 .and_then(|a| a.quota.as_ref())
-                .and_then(|q| q.claude_percentage)
-                .or(Some(100.0)),
-            quota_5h_pct: Some(88.0),
-            quota_5h_reset_in: Some("45m".to_string()),
-            quota_7d_pct: Some(60.0),
-            quota_7d_reset_in: Some("3d".to_string()),
-            is_healthy: acc_info.map(|a| !a.is_restricted()).unwrap_or(true),
+                .and_then(|q| q.claude_percentage),
+            quota_5h_pct: q5h_pct,
+            quota_5h_reset_in: q5h_reset,
+            quota_7d_pct: q7d_pct,
+            quota_7d_reset_in: q7d_reset,
+            is_healthy: acc_info.map(|a| !a.is_restricted()).unwrap_or(false),
             top_workspaces,
             top_models,
             hourly_heatmap: hourly_heatmap.clone(),
@@ -1249,8 +1260,9 @@ impl StatsEngine {
                 ),
                 timestamp: turn.created_at_ts,
                 time_str: turn.time_str.clone(),
-                account_id: Some("ide_active".to_owned()),
-                account_email: Some(active_ide_email.clone()),
+                // 用量归属未知：不借用任何真实账号 ID，由前端展示为“未识别账号”
+                account_id: account_map.get(&active_ide_email).map(|a| a.id.clone()),
+                account_email: (!active_ide_email.is_empty()).then(|| active_ide_email.clone()),
                 host_target: turn.host.clone(),
                 requested_model: turn.model.clone(),
                 physical_model: if !turn.physical_model.is_empty() {
@@ -1494,6 +1506,55 @@ impl StatsEngine {
             .unwrap_or_else(|_| trimmed.to_string())
     }
 
+    /// 从真实 `quota_groups` 中提取 5h / weekly 窗口剩余额度与重置时间。
+    /// 无法确定时一律返回 `None`，绝不伪造数值。
+    fn account_window_quotas(
+        account: &crate::types::Account,
+    ) -> (Option<f64>, Option<String>, Option<f64>, Option<String>) {
+        let Some(q) = account.quota.as_ref() else {
+            return (None, None, None, None);
+        };
+        let Some(groups) = q.quota_groups.as_ref() else {
+            return (None, None, None, None);
+        };
+
+        let pct = |b: &crate::types::QuotaBucket| {
+            b.remaining_fraction.map(|f| (f * 100.0).clamp(0.0, 100.0))
+        };
+        let reset = |b: &crate::types::QuotaBucket| {
+            b.reset_time
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        };
+
+        let mut q5h: Option<(f64, Option<String>)> = None;
+        let mut q7d: Option<(f64, Option<String>)> = None;
+        for group in groups {
+            for bucket in &group.buckets {
+                let (Some(window), Some(p)) = (bucket.window.as_deref(), pct(bucket)) else {
+                    continue;
+                };
+                let w = window.to_lowercase();
+                // 多组同名窗口时取最受限（最低剩余）的值
+                if w == "5h" || w == "5hour" || w == "5-hour" {
+                    if q5h.as_ref().map(|(v, _)| p < *v).unwrap_or(true) {
+                        q5h = Some((p, reset(bucket)));
+                    }
+                } else if w == "weekly" || w == "7d" || w == "7day" {
+                    if q7d.as_ref().map(|(v, _)| p < *v).unwrap_or(true) {
+                        q7d = Some((p, reset(bucket)));
+                    }
+                }
+            }
+        }
+
+        let (p5, r5) = q5h.map(|(p, r)| (Some(p), r)).unwrap_or((None, None));
+        let (p7, r7) = q7d.map(|(p, r)| (Some(p), r)).unwrap_or((None, None));
+        (p5, r5, p7, r7)
+    }
+
     fn extract_workspace_path(uris: &str) -> String {
         let raw = uris.trim_matches(|c| c == '"' || c == ']' || c == '[' || c == '}');
         let unencoded = urlencoding::decode(raw)
@@ -1546,6 +1607,48 @@ mod tests {
             .by_host
             .iter()
             .any(|row| row.host_id == "app" && row.total_tokens == 16));
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_account_is_never_attributed_to_pool_account() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let logs = root
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain")
+            .join("sess-1")
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-26T01:47:54Z","input_tokens":12,"output_tokens":4}"#).unwrap();
+
+        let storage = crate::storage::StorageManager::with_dir(root.join("manager")).unwrap();
+        let account: crate::types::Account = serde_json::from_value(serde_json::json!({
+            "id": "acc-pool-1",
+            "email": "pool@example.com",
+            "token": {
+                "access_token": "ya29.pool",
+                "refresh_token": "1//pool-rt"
+            }
+        }))
+        .unwrap();
+        storage.save_account(&account).unwrap();
+
+        let report = StatsEngine::report_for_home(&storage, &root, None, None).unwrap();
+        assert!(
+            report
+                .by_account
+                .iter()
+                .all(|row| row.email != "pool@example.com" || row.total_tokens == 0),
+            "未识别的活跃账号不应被归因给账号池中的真实账号"
+        );
+        assert!(report.by_account.iter().all(|row| {
+            !(row.quota_5h_pct.is_some()
+                || row.quota_5h_reset_in.is_some()
+                || row.quota_7d_pct.is_some()
+                || row.quota_7d_reset_in.is_some())
+        }));
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
     }

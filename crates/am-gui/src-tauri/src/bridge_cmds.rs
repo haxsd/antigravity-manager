@@ -33,41 +33,35 @@ pub fn bridge_get_status(state: tauri::State<'_, BridgeManager>) -> BridgeStatus
     state.status()
 }
 
-/// 启动服务：成功后才把 `enabled=true` 落盘。
+/// 启动服务：运行时成功 + 配置落盘都成功后才算成功（落盘失败会回滚运行时）。
 #[tauri::command]
 pub async fn bridge_start(state: tauri::State<'_, BridgeManager>) -> CmdResult<BridgeStatus> {
     let mut cfg = AppConfig::load().bridge;
     cfg.enabled = true;
-    let status = state
-        .update_config(cfg.clone())
+    state
+        .update_config_with_persist(cfg, |c| persist(c.clone()))
         .await
-        .map_err(|e| e.to_string())?;
-    persist(cfg)?;
-    Ok(status)
 }
 
-/// 停止服务：先落盘 `enabled=false`，再关闭监听。
+/// 停止服务：落盘与关闭监听在同一串行临界区内完成；落盘失败会回滚运行时。
 #[tauri::command]
 pub async fn bridge_stop(state: tauri::State<'_, BridgeManager>) -> CmdResult<BridgeStatus> {
     let mut cfg = AppConfig::load().bridge;
     cfg.enabled = false;
-    persist(cfg.clone())?;
-    state.set_config(cfg);
-    Ok(state.stop().await)
+    state
+        .update_config_with_persist(cfg, |c| persist(c.clone()))
+        .await
 }
 
-/// 更新配置（工作区 / 档位 / 端口 / 暂停写入等），运行中热更新。
+/// 更新配置（工作区 / 档位 / 端口 / 暂停写入等），运行中热更新；落盘失败会回滚运行时。
 #[tauri::command]
 pub async fn bridge_update_config(
     state: tauri::State<'_, BridgeManager>,
     config: BridgeConfig,
 ) -> CmdResult<BridgeStatus> {
-    let status = state
-        .update_config(config.clone())
+    state
+        .update_config_with_persist(config, |c| persist(c.clone()))
         .await
-        .map_err(|e| e.to_string())?;
-    persist(config)?;
-    Ok(status)
 }
 
 /// 生成 2 分钟一次性配对码。

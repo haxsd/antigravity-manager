@@ -54,8 +54,8 @@ export interface DeviceProfile {
 }
 
 export interface TokenInfo {
-  access_token: string;
-  refresh_token: string;
+  /** 是否已保存 refresh token（后端脱敏 DTO 只暴露该布尔位，绝不返回明文凭据） */
+  has_refresh_token?: boolean;
   expires_in?: number;
   token_type?: string;
   expiry_timestamp?: number;
@@ -377,7 +377,7 @@ export const api = {
       return {
         id: account,
         email: account.includes('@') ? account : `${account}@example.com`,
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: false,
         banned: false,
@@ -461,7 +461,7 @@ export const api = {
       return {
         id: accountId,
         email: 'mock@example.com',
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags,
         disabled: false,
         banned: false,
@@ -481,7 +481,7 @@ export const api = {
       return {
         id: 'mock_token_acc',
         email: 'token_user@example.com',
-        token: { access_token: '', refresh_token: refreshToken },
+        token: { has_refresh_token: Boolean(refreshToken) },
         tags,
         disabled: false,
         banned: false,
@@ -559,7 +559,7 @@ export const api = {
       return {
         id: accountId,
         email: 'mock@example.com',
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: false,
         banned: false,
@@ -575,7 +575,7 @@ export const api = {
       return {
         id: accountId,
         email: 'mock@example.com',
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: false,
         banned: false,
@@ -590,7 +590,7 @@ export const api = {
       return {
         id: accountId,
         email: 'mock@example.com',
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: true,
         disabled_reason: reason,
@@ -606,7 +606,7 @@ export const api = {
       return {
         id: accountId,
         email: 'mock@example.com',
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: false,
         banned: false,

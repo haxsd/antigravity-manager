@@ -1,3 +1,4 @@
+pub mod coordinator;
 pub mod disclaimer;
 mod ide_db;
 mod keyring;

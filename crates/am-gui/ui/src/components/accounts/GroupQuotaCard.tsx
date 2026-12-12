@@ -24,8 +24,10 @@ export const GroupQuotaCard: React.FC<GroupQuotaCardProps> = ({ summary, lang = 
   const isClaude = key === 'claude';
   const isArgon = key === 'argon';
 
-  const fiveHourPct = fiveHour?.percentage ?? 100;
-  const sevenDayPct = sevenDay?.percentage ?? 100;
+  const fiveHourPct = fiveHour?.percentage ?? null;
+  const sevenDayPct = sevenDay?.percentage ?? null;
+  const hasFiveHour = fiveHour !== undefined && fiveHourPct !== null;
+  const hasSevenDay = sevenDay !== undefined && sevenDayPct !== null;
 
   // 颜色定义
   const getPrimaryColor = (pct: number) => {
@@ -59,38 +61,41 @@ export const GroupQuotaCard: React.FC<GroupQuotaCardProps> = ({ summary, lang = 
 
         {/* 5h 与 7d 的详细数据指标 */}
         <div className="flex items-center gap-2.5 text-[10px] text-gray-500 dark:text-zinc-400 font-mono">
-          {fiveHour && (
+          {!hasFiveHour && !hasSevenDay && (
+            <span className="text-gray-400 dark:text-zinc-500">{tUi(lang, 'quota_pending_refresh')}</span>
+          )}
+          {hasFiveHour && (
             <span>
               5h:{' '}
               <b
                 className={
-                  fiveHourPct < 25
+                  (fiveHourPct as number) < 25
                     ? 'text-rose-500 font-bold'
-                    : fiveHourPct < 50
+                    : (fiveHourPct as number) < 50
                     ? 'text-amber-500 font-bold'
                     : 'text-gray-700 dark:text-zinc-200'
                 }
               >
                 {fiveHourPct}%
               </b>{' '}
-              <span className="opacity-75">({fiveHour.resetText})</span>
+              <span className="opacity-75">({fiveHour!.resetText})</span>
             </span>
           )}
-          {sevenDay && (
+          {hasSevenDay && (
             <span>
               7d:{' '}
               <b
                 className={
-                  sevenDayPct < 25
+                  (sevenDayPct as number) < 25
                     ? 'text-rose-500 font-bold'
-                    : sevenDayPct < 50
+                    : (sevenDayPct as number) < 50
                     ? 'text-amber-500 font-bold'
                     : 'text-gray-700 dark:text-zinc-200'
                 }
               >
                 {sevenDayPct}%
               </b>{' '}
-              <span className="opacity-75">({sevenDay.resetText})</span>
+              <span className="opacity-75">({sevenDay!.resetText})</span>
             </span>
           )}
         </div>
@@ -98,17 +103,17 @@ export const GroupQuotaCard: React.FC<GroupQuotaCardProps> = ({ summary, lang = 
 
       {/* 统一融合进度条 (双时间周期合一) */}
       <div className="w-full h-2 bg-gray-100 dark:bg-zinc-800 rounded-full overflow-hidden flex gap-0.5 p-0.5">
-        {fiveHour && (
+        {hasFiveHour && (
           <div
             style={{ width: `${fiveHourPct}%` }}
-            className={`h-full rounded-full transition-all duration-300 ${getPrimaryColor(fiveHourPct)}`}
+            className={`h-full rounded-full transition-all duration-300 ${getPrimaryColor(fiveHourPct as number)}`}
             title={tUi(lang, 'quota_5h_tooltip', { pct: fiveHourPct })}
           />
         )}
-        {sevenDay && (
+        {hasSevenDay && (
           <div
             style={{ width: `${sevenDayPct}%` }}
-            className={`h-full rounded-full transition-all duration-300 ${getSecondaryColor(sevenDayPct)}`}
+            className={`h-full rounded-full transition-all duration-300 ${getSecondaryColor(sevenDayPct as number)}`}
             title={tUi(lang, 'quota_7d_tooltip', { pct: sevenDayPct })}
           />
         )}

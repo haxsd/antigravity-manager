@@ -22,12 +22,76 @@ pub use service::*;
 pub use stats::*;
 use std::sync::Arc;
 pub use strategy::*;
+pub use switcher::coordinator::{
+    CrossProcessSwitchLock, SwitchGuard, SwitchProgressEvent, SwitchStage,
+};
 pub use types::*;
 pub use update::*;
 pub use version::*;
 
 /// 默认配额缓存保鲜时长 (2 小时)
 pub const DEFAULT_QUOTA_TTL_SECS: i64 = 2 * 3600;
+
+/// 账号标签上限（与前端 UI 能力保持一致）
+pub const MAX_ACCOUNT_TAGS: usize = 8;
+/// 单个标签最大字符数
+pub const MAX_ACCOUNT_TAG_LEN: usize = 15;
+
+/// 统一标签规范化：trim、去空、忽略大小写去重、单标签长度与总量上限。
+/// `replace = true` 表示用 `incoming` 完整替换 `existing`；否则在 `existing` 基础上追加。
+pub fn normalize_tags(
+    existing: &[String],
+    incoming: &[String],
+    replace: bool,
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    if !replace {
+        for tag in existing {
+            let clean = tag.trim();
+            if !clean.is_empty() && !out.iter().any(|t: &String| t.eq_ignore_ascii_case(clean)) {
+                out.push(clean.to_string());
+            }
+        }
+    }
+    for tag in incoming {
+        let clean = tag.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.chars().count() > MAX_ACCOUNT_TAG_LEN {
+            return Err(anyhow!(
+                "Tag '{}' exceeds maximum length of {} characters",
+                clean,
+                MAX_ACCOUNT_TAG_LEN
+            ));
+        }
+        if out.iter().any(|t| t.eq_ignore_ascii_case(clean)) {
+            continue;
+        }
+        if out.len() >= MAX_ACCOUNT_TAGS {
+            return Err(anyhow!(
+                "Maximum limit of {} tags exceeded",
+                MAX_ACCOUNT_TAGS
+            ));
+        }
+        out.push(clean.to_string());
+    }
+    Ok(out)
+}
+
+/// 按账号维度的 Token 刷新异步锁表：避免 GUI / 后台轮询并发刷新同一账号互相覆写凭据
+pub(crate) fn account_refresh_lock(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let table = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = table.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(account_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
 
 /// Antigravity Manager 统一门面 API
 #[derive(Clone)]
@@ -132,24 +196,7 @@ impl AntigravityManager {
         let mut acc = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found: {}", query))?;
-        for tag in tags_to_add {
-            let clean = tag.trim();
-            if clean.is_empty() {
-                continue;
-            }
-            if clean.chars().count() > 15 {
-                return Err(anyhow!(
-                    "Tag '{}' exceeds maximum length of 15 characters",
-                    clean
-                ));
-            }
-            if !acc.tags.iter().any(|t| t.eq_ignore_ascii_case(clean)) {
-                if acc.tags.len() >= 8 {
-                    return Err(anyhow!("Account already has maximum limit of 8 tags"));
-                }
-                acc.tags.push(clean.to_string());
-            }
-        }
+        acc.tags = normalize_tags(&acc.tags, tags_to_add, false)?;
         self.storage.save_account(&acc)?;
         Ok(acc)
     }
@@ -173,29 +220,7 @@ impl AntigravityManager {
         let mut acc = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found: {}", query))?;
-        let mut clean_tags = Vec::new();
-        for tag in new_tags {
-            let clean = tag.trim();
-            if clean.is_empty() {
-                continue;
-            }
-            if clean.chars().count() > 15 {
-                return Err(anyhow!(
-                    "Tag '{}' exceeds maximum length of 15 characters",
-                    clean
-                ));
-            }
-            if !clean_tags
-                .iter()
-                .any(|t: &String| t.eq_ignore_ascii_case(clean))
-            {
-                if clean_tags.len() >= 8 {
-                    return Err(anyhow!("Maximum limit of 8 tags exceeded"));
-                }
-                clean_tags.push(clean.to_string());
-            }
-        }
-        acc.tags = clean_tags;
+        acc.tags = normalize_tags(&[], new_tags, true)?;
         self.storage.save_account(&acc)?;
         Ok(acc)
     }
@@ -457,6 +482,9 @@ impl AntigravityManager {
     /// 智能优化：仅当 access_token 缺失、已过期或剩余有效期低于 5 分钟 (300s) 时才触发 OAuth 刷新，
     /// 既极大提升刷新速率（秒级响应），又大幅降低被 Google OAuth 端点触发限流风控的风险。
     pub async fn refresh_account_quota(&self, account_id: &str) -> Result<QuotaSummary> {
+        // 同一账号的刷新必须串行，避免并发刷新互相覆写 token / 配额
+        let lock = account_refresh_lock(account_id);
+        let _guard = lock.lock().await;
         let mut account = self
             .storage
             .get_account(account_id)?
@@ -578,11 +606,26 @@ impl AntigravityManager {
         Ok(results)
     }
 
-    /// 执行热切换
+    /// 执行热切换（进程级 + 跨进程串行；持久化失败会明确上报）
     pub fn switch_account(&self, query: &str, restart: bool) -> Result<Account> {
+        self.switch_account_with_progress(query, restart, |_| {})
+    }
+
+    /// 执行热切换并回调阶段进度；切号成功后若本地持久化失败，返回结构化错误。
+    pub fn switch_account_with_progress<F>(
+        &self,
+        query: &str,
+        restart: bool,
+        mut on_progress: F,
+    ) -> Result<Account>
+    where
+        F: FnMut(&SwitchProgressEvent),
+    {
         let mut account = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found matching query: {}", query))?;
+
+        let _guard = SwitchGuard::acquire()?;
 
         if account.device_profile.is_none() {
             let profile = device::generate_device_profile();
@@ -590,15 +633,53 @@ impl AntigravityManager {
             let _ = self.storage.save_account(&account);
         }
 
+        on_progress(&SwitchProgressEvent::new(
+            &account.id,
+            &account.email,
+            SwitchStage::WritingCredentials,
+            "Writing credentials to client storage",
+        ));
         switcher::SwitchEngine::switch(&account, restart)?;
         switcher::SwitchEngine::invalidate_active_hosts_cache();
+        on_progress(&SwitchProgressEvent::new(
+            &account.id,
+            &account.email,
+            SwitchStage::RestartingHost,
+            "Client restarted with new credentials",
+        ));
 
         account.last_used = Some(chrono::Utc::now().timestamp());
-        let _ = self.storage.save_account(&account);
+        on_progress(&SwitchProgressEvent::new(
+            &account.id,
+            &account.email,
+            SwitchStage::PersistingState,
+            "Persisting account state",
+        ));
+        self.persist_switch_state(&account)?;
 
-        let _ = self.storage.set_active_account_id("app", &account.id);
-
+        on_progress(&SwitchProgressEvent::new(
+            &account.id,
+            &account.email,
+            SwitchStage::Completed,
+            "Switch completed",
+        ));
         Ok(account)
+    }
+
+    /// 切号后的本地持久化：任何失败都必须上报，避免「界面显示已切，重启后状态丢失」
+    fn persist_switch_state(&self, account: &Account) -> Result<()> {
+        let persist_err = |err: anyhow::Error| {
+            anyhow!(
+                "Client switched to {}, but failed to persist local state: {}",
+                account.email,
+                err
+            )
+        };
+        self.storage.save_account(account).map_err(persist_err)?;
+        self.storage
+            .set_active_account_id("app", &account.id)
+            .map_err(persist_err)?;
+        Ok(())
     }
 
     /// 获取各宿主激活状态（严格对齐主分支真实凭据指纹与 `refresh_token` 逆向比对逻辑）
@@ -797,8 +878,7 @@ impl AntigravityManager {
 
         let existing = self
             .storage
-            .list_full_accounts()
-            .unwrap_or_default()
+            .list_full_accounts()?
             .into_iter()
             .find(|a| a.email.eq_ignore_ascii_case(&user_info.email));
 
@@ -812,12 +892,7 @@ impl AntigravityManager {
                 acc.name = user_info.name;
             }
             acc.token = token_info;
-            for tag in tags {
-                let trimmed = tag.trim().to_string();
-                if !trimmed.is_empty() && !acc.tags.contains(&trimmed) {
-                    acc.tags.push(trimmed);
-                }
-            }
+            acc.tags = normalize_tags(&acc.tags, &tags, false)?;
             acc.disabled = false;
             acc.disabled_reason = None;
             acc.disabled_at = None;
@@ -836,7 +911,7 @@ impl AntigravityManager {
                 token: token_info,
                 device_profile: Some(device_profile),
                 quota: None,
-                tags,
+                tags: normalize_tags(&[], &tags, true)?,
                 disabled: false,
                 disabled_reason: None,
                 disabled_at: None,
@@ -1049,18 +1124,42 @@ impl AntigravityManager {
 
     /// 异步安全切号：切号前自动检查并刷新空/即将过期的 access_token，确保导入账号与静置账号一键切号即用
     pub async fn switch_account_with_refresh(&self, query: &str, restart: bool) -> Result<Account> {
+        self.switch_account_with_refresh_progress(query, restart, |_| {})
+            .await
+    }
+
+    /// 同 `switch_account_with_refresh`，但额外回调切号阶段进度（供 GUI 展示阶段化反馈）
+    pub async fn switch_account_with_refresh_progress<F>(
+        &self,
+        query: &str,
+        restart: bool,
+        mut on_progress: F,
+    ) -> Result<Account>
+    where
+        F: FnMut(&SwitchProgressEvent) + Send + 'static,
+    {
         let mut account = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found matching query: {}", query))?;
+
+        let event = SwitchProgressEvent::new(
+            &account.id,
+            &account.email,
+            SwitchStage::RefreshingToken,
+            "Validating access token",
+        );
+        on_progress(&event);
 
         service::CoreDaemonService::ensure_valid_token(&mut account, &self.storage, &self.oauth)
             .await?;
 
         let mgr = self.clone();
         let acc_id = account.id.clone();
-        tokio::task::spawn_blocking(move || mgr.switch_account(&acc_id, restart))
-            .await
-            .map_err(|e| anyhow!("Switch task join error: {}", e))?
+        tokio::task::spawn_blocking(move || {
+            mgr.switch_account_with_progress(&acc_id, restart, on_progress)
+        })
+        .await
+        .map_err(|e| anyhow!("Switch task join error: {}", e))?
     }
 
     /// 异步智能选号并切号（统一遵循主窗口仪表盘选号策略 -> 设置自动切号策略，并优先避开当前正在使用的账号）
@@ -1353,6 +1452,52 @@ struct AppCredentialSignals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_tags_trims_dedupes_and_accumulates() {
+        let existing = vec![" Work ".to_string(), "work".to_string(), "".to_string()];
+        let incoming = vec![
+            "  work ".to_string(),
+            "Personal".to_string(),
+            " ".to_string(),
+        ];
+
+        let merged = normalize_tags(&existing, &incoming, false).unwrap();
+        assert_eq!(merged, vec!["Work".to_string(), "Personal".to_string()]);
+
+        let replaced = normalize_tags(&existing, &incoming, true).unwrap();
+        assert_eq!(replaced, vec!["work".to_string(), "Personal".to_string()]);
+    }
+
+    #[test]
+    fn normalize_tags_enforces_length_and_count_limits() {
+        let too_long = vec!["x".repeat(MAX_ACCOUNT_TAG_LEN + 1)];
+        assert!(normalize_tags(&[], &too_long, true).is_err());
+
+        let exact = vec!["x".repeat(MAX_ACCOUNT_TAG_LEN)];
+        assert_eq!(
+            normalize_tags(&[], &exact, true).unwrap().len(),
+            1,
+            "恰好 {} 字符应允许",
+            MAX_ACCOUNT_TAG_LEN
+        );
+
+        let many: Vec<String> = (0..MAX_ACCOUNT_TAGS).map(|i| format!("t{i}")).collect();
+        assert_eq!(
+            normalize_tags(&[], &many, true).unwrap().len(),
+            MAX_ACCOUNT_TAGS
+        );
+
+        let mut one_more = many.clone();
+        one_more.push("extra".to_string());
+        assert!(
+            normalize_tags(&[], &one_more, true).is_err(),
+            "超过 {} 个标签必须报错",
+            MAX_ACCOUNT_TAGS
+        );
+        // 追加模式下同样受限
+        assert!(normalize_tags(&many, &["extra".to_string()], false).is_err());
+    }
 
     #[test]
     fn portable_export_respects_selection_and_cached_plus() {

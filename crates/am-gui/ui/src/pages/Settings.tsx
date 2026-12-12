@@ -53,6 +53,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [pageToast, setPageToast] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [showPruneConfirm, setShowPruneConfirm] = useState(false);
+  const pageToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [updateSnapshot, setUpdateSnapshot] = useState<UpdateSnapshot | null>(null);
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(true);
@@ -313,6 +319,27 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     setTimeout(() => setCopiedCmd(null), 1500);
   };
 
+  const showToast = useCallback((type: 'success' | 'error', message: string) => {
+    if (pageToastTimer.current) clearTimeout(pageToastTimer.current);
+    setPageToast({ type, message });
+    pageToastTimer.current = setTimeout(() => setPageToast(null), 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pageToastTimer.current) clearTimeout(pageToastTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showPruneConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPruneConfirm(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showPruneConfirm]);
+
   const handleExportBackup = async () => {
     try {
       const data = await api.exportAccountsBackup();
@@ -324,7 +351,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
       a.click();
       URL.revokeObjectURL(url);
     } catch (e: any) {
-      alert(tUi(lang, 'toast_export_failed') + (e?.message || String(e)));
+      showToast('error', tUi(lang, 'toast_export_failed') + (e?.message || String(e)));
     }
   };
 
@@ -340,7 +367,8 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         try {
           const content = evt.target?.result as string;
           const res = await api.importAccountsBackup(content);
-          alert(
+          showToast(
+            'success',
             tUi(lang, 'toast_import_report', {
               imported: res.imported,
               overwritten: res.overwritten,
@@ -348,7 +376,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
             })
           );
         } catch (err: any) {
-          alert(tUi(lang, 'toast_import_failed') + (err?.message || String(err)));
+          showToast('error', tUi(lang, 'toast_import_failed') + (err?.message || String(err)));
         }
       };
       reader.readAsText(file);
@@ -356,13 +384,17 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     input.click();
   };
 
-  const handlePruneLogs = async () => {
-    if (!confirm(tUi(lang, 'settings_prune_logs') + '?')) return;
+  const handlePruneLogs = () => {
+    setShowPruneConfirm(true);
+  };
+
+  const executePruneLogs = async () => {
+    setShowPruneConfirm(false);
     try {
       await api.pruneLogs(30);
-      alert(tUi(lang, 'settings_saved'));
-    } catch {
-      alert(tUi(lang, 'settings_saved'));
+      showToast('success', tUi(lang, 'settings_saved'));
+    } catch (e: any) {
+      showToast('error', tUi(lang, 'settings_prune_logs_failed') + (e?.message || String(e)));
     }
   };
 
@@ -1215,6 +1247,53 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
           </div>
         )}
       </section>
+
+      {/* 页面级浮动提示 */}
+      {pageToast && (
+        <div
+          role="status"
+          className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full text-xs font-medium shadow-2xl backdrop-blur-xl flex items-center gap-2.5 pointer-events-none ${
+            pageToast.type === 'error'
+              ? 'bg-rose-600/95 text-white border border-rose-400/30'
+              : 'bg-zinc-900/90 text-white dark:bg-white/95 dark:text-zinc-900 border border-white/10'
+          }`}
+        >
+          <span className="tracking-wide">{pageToast.message}</span>
+        </div>
+      )}
+
+      {/* 清理旧流水确认弹窗（取代原生 confirm） */}
+      {showPruneConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-[#16181e] border border-slate-200 dark:border-white/[0.10] rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                {tUi(lang, 'settings_prune_logs')}
+              </h3>
+            </div>
+            <p className="text-xs text-gray-600 dark:text-zinc-300">
+              {tUi(lang, 'settings_prune_logs_confirm_desc')}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setShowPruneConfirm(false)}
+                className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-gray-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                {tUi(lang, 'common_cancel')}
+              </button>
+              <button
+                onClick={executePruneLogs}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                {tUi(lang, 'common_confirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

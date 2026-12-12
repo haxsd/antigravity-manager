@@ -526,7 +526,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
       return {
         id: targetKey,
         email: targetKey,
-        token: { access_token: '', refresh_token: '' },
+        token: { has_refresh_token: false },
         tags: [],
         disabled: false,
         banned: false,

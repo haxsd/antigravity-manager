@@ -40,8 +40,8 @@ interface HostAccountItem {
   email: string;
   name: string;
   tag: string;
-  claude: number;
-  gemini: number;
+  claude: number | null;
+  gemini: number | null;
   active: boolean;
 }
 
@@ -53,9 +53,9 @@ interface CandidateAccount {
   email: string;
   name: string;
   tier: string;
-  claude: number;
-  gemini: number;
-  reset: string;
+  claude: number | null;
+  gemini: number | null;
+  reset: string | null;
   resetTs: number | null;
   lastUsed: number;
   restricted: boolean;
@@ -139,15 +139,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
   const [, setRawAccounts] = useState<BackendAccount[]>([]);
 
   const [hostAccounts, setHostAccounts] = useState<Record<HostTarget, HostAccountItem>>(() => ({
-    app: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: 0, gemini: 0, active: false },
+    app: { id: '', email: '-', name: tUi(lang, 'dash_syncing'), tag: tUi(lang, 'dash_not_linked'), claude: null, gemini: null, active: false },
   }));
 
   const [availableAccounts, setAvailableAccounts] = useState<CandidateAccount[]>([]);
 
   // 全局配额池与账号阵列计数
   const [poolStats, setPoolStats] = useState({
-    claudePct: 0,
-    geminiPct: 0,
+    claudePct: null as number | null,
+    geminiPct: null as number | null,
     claudeReadyCount: 0,
     claudeLowCount: 0,
     geminiReadyCount: 0,
@@ -163,6 +163,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
   // 实时等化器脉冲数据（来自真实 recentTraffic）
   const [pulseBars, setPulseBars] = useState<Array<{ time: string; tokens: number; tps: number }>>([]);
   const [hoveredBarIdx, setHoveredBarIdx] = useState<number | null>(null);
+  const [switchNotice, setSwitchNotice] = useState<{
+    type: 'info' | 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   const formatResetCountdown = (raw: string): string => {
     if (!raw || !raw.includes('T')) return raw;
@@ -220,9 +224,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
         // 映射候选账号列表
         const candidates: CandidateAccount[] = accounts.map((acc) => {
-          const claude = acc.quota?.claude_percentage ?? 80;
-          const gemini = acc.quota?.gemini_percentage ?? 100;
-          let reset = '4h 30m';
+          const claude =
+            typeof acc.quota?.claude_percentage === 'number' ? acc.quota.claude_percentage : null;
+          const gemini =
+            typeof acc.quota?.gemini_percentage === 'number' ? acc.quota.gemini_percentage : null;
+          let reset: string | null = null;
           let resetTs: number | null = null;
           const nowMs = Date.now();
           if (acc.quota?.quota_groups) {
@@ -247,14 +253,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             }
           }
           const restricted = Boolean(acc.disabled || isAccountAbnormal(acc));
-          const isWarn = restricted || claude < 30 || gemini < 30;
+          const isWarn =
+            restricted || (claude !== null && claude < 30) || (gemini !== null && gemini < 30);
           return {
             id: acc.id,
             email: acc.email,
             name: acc.name || acc.email.split('@')[0],
             tier: resolveSubscriptionTier(acc),
-            claude: Math.round(claude),
-            gemini: Math.round(gemini),
+            claude: claude === null ? null : Math.round(claude),
+            gemini: gemini === null ? null : Math.round(gemini),
             reset,
             resetTs,
             lastUsed: acc.last_used || 0,
@@ -266,7 +273,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         // 排序：可用账号优先，同态按双池综合配额降序
         candidates.sort((a, b) => {
           if (a.restricted !== b.restricted) return a.restricted ? 1 : -1;
-          return (b.claude + b.gemini) - (a.claude + a.gemini);
+          return ((b.claude ?? -1) + (b.gemini ?? -1)) - ((a.claude ?? -1) + (a.gemini ?? -1));
         });
         setAvailableAccounts(candidates);
 
@@ -279,7 +286,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           return {
             id: targetAccIdOrEmail,
             email: targetAccIdOrEmail,
-            token: { access_token: '', refresh_token: '' },
+            token: { has_refresh_token: false },
             tags: [],
             disabled: false,
             banned: false,
@@ -295,13 +302,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
               email: tUi(lang, 'mini_no_account'),
               name: tUi(lang, 'dash_not_linked'),
               tag: tUi(lang, 'dash_pending'),
-              claude: 0,
-              gemini: 0,
+              claude: null,
+              gemini: null,
               active: false,
             };
           }
-          const claude = Math.round(acc.quota?.claude_percentage ?? 80);
-          const gemini = Math.round(acc.quota?.gemini_percentage ?? 100);
+          const claude =
+            typeof acc.quota?.claude_percentage === 'number'
+              ? Math.round(acc.quota.claude_percentage)
+              : null;
+          const gemini =
+            typeof acc.quota?.gemini_percentage === 'number'
+              ? Math.round(acc.quota.gemini_percentage)
+              : null;
           // 真实订阅等级与标签：优先使用上游权威 subscription_tier (PRO / ULTRA / FREE)
           const tierBadge = resolveSubscriptionTier(acc);
 
@@ -332,6 +345,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         let warning = 0;
         let banned = 0;
         let disabled = 0;
+        let claudeKnown = 0;
+        let geminiKnown = 0;
 
         accounts.forEach((acc) => {
           if (isAccountRestricted(acc)) {
@@ -339,24 +354,31 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           } else if (acc.disabled) {
             disabled++;
           } else {
-            const c = acc.quota?.claude_percentage ?? 100;
-            const g = acc.quota?.gemini_percentage ?? 100;
-            if (c < 30) claudeLow++;
-            else claudeReady++;
-            if (g < 30) geminiLow++;
-            else geminiReady++;
-            if (c < 30 || g < 30) warning++;
+            const c =
+              typeof acc.quota?.claude_percentage === 'number' ? acc.quota.claude_percentage : null;
+            const g =
+              typeof acc.quota?.gemini_percentage === 'number' ? acc.quota.gemini_percentage : null;
+            if (c !== null) {
+              claudeKnown++;
+              sumClaude += c;
+              if (c < 30) claudeLow++;
+              else claudeReady++;
+            }
+            if (g !== null) {
+              geminiKnown++;
+              sumGemini += g;
+              if (g < 30) geminiLow++;
+              else geminiReady++;
+            }
+            if ((c !== null && c < 30) || (g !== null && g < 30)) warning++;
             else healthy++;
-            sumClaude += c;
-            sumGemini += g;
           }
         });
 
         const availableCount = healthy + warning;
-        const activeTotal = availableCount > 0 ? availableCount : 1;
         setPoolStats({
-          claudePct: Number((sumClaude / activeTotal).toFixed(1)),
-          geminiPct: Number((sumGemini / activeTotal).toFixed(1)),
+          claudePct: claudeKnown > 0 ? Number((sumClaude / claudeKnown).toFixed(1)) : null,
+          geminiPct: geminiKnown > 0 ? Number((sumGemini / geminiKnown).toFixed(1)) : null,
           claudeReadyCount: claudeReady,
           claudeLowCount: claudeLow,
           geminiReadyCount: geminiReady,
@@ -372,8 +394,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         setRawAccounts([]);
         setAvailableAccounts([]);
         setPoolStats({
-          claudePct: 0,
-          geminiPct: 0,
+          claudePct: null,
+          geminiPct: null,
           claudeReadyCount: 0,
           claudeLowCount: 0,
           geminiReadyCount: 0,
@@ -404,7 +426,30 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           off();
           return;
         }
-        unlisten = off;
+        const offSwitch = await listen<{ stage?: string }>('switch://progress', (event) => {
+          const stage = String(event.payload?.stage || '');
+          const key =
+            stage === 'refreshing_token'
+              ? 'switch_stage_refreshing'
+              : stage === 'writing_credentials'
+              ? 'switch_stage_writing'
+              : stage === 'restarting_app'
+              ? 'switch_stage_restarting'
+              : stage === 'persisting_state'
+              ? 'switch_stage_persisting'
+              : null;
+          if (key) {
+            setSwitchNotice({ type: 'info', message: tUi(lang, key) });
+          }
+        });
+        if (disposed) {
+          offSwitch();
+          return;
+        }
+        unlisten = () => {
+          off();
+          offSwitch();
+        };
       });
     }
     api.getAppConfig().then((cfg) => {
@@ -435,12 +480,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
   const getRecommendedAccounts = useCallback((): CandidateAccount[] => {
     const healthy = availableAccounts.filter((a) => !a.restricted);
     const pool = healthy.length > 0 ? healthy : availableAccounts;
-    const effQuota = (a: CandidateAccount) =>
-      recommendStrategy === 'claude'
-        ? a.claude
-        : recommendStrategy === 'gemini'
-        ? a.gemini
-        : (a.claude + a.gemini) / 2;
+    const effQuota = (a: CandidateAccount) => {
+      if (recommendStrategy === 'claude') return a.claude ?? -1;
+      if (recommendStrategy === 'gemini') return a.gemini ?? -1;
+      if (a.claude === null && a.gemini === null) return -1;
+      if (a.claude === null) return a.gemini as number;
+      if (a.gemini === null) return a.claude;
+      return (a.claude + a.gemini) / 2;
+    };
 
     return [...pool].sort((a, b) => {
       const qa = effQuota(a);
@@ -483,36 +530,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
     const acc = availableAccounts.find((a) => a.email === email);
     if (!acc) return;
 
+    setSwitchNotice({
+      type: 'info',
+      message: tUi(lang, 'switch_stage_refreshing'),
+    });
     try {
       await api.switchAccount(acc.id || acc.email, selectedHost, false);
-      setHostAccounts((prev) => ({
-        ...prev,
-        [selectedHost]: {
-          ...prev[selectedHost],
-          id: acc.id,
-          email: acc.email,
-          name: acc.name,
-          claude: acc.claude,
-          gemini: acc.gemini,
-        },
-      }));
+      setSwitchNotice(null);
       setJustSwitched(true);
       setTimeout(() => setJustSwitched(false), 2000);
       loadDashboardData();
-    } catch {
-      // 降级本地平滑响应
-      setHostAccounts((prev) => ({
-        ...prev,
-        [selectedHost]: {
-          ...prev[selectedHost],
-          email: acc.email,
-          name: acc.name,
-          claude: acc.claude,
-          gemini: acc.gemini,
-        },
-      }));
-      setJustSwitched(true);
-      setTimeout(() => setJustSwitched(false), 2000);
+    } catch (e: any) {
+      setSwitchNotice({
+        type: 'error',
+        message: tUi(lang, 'switch_failed_prefix') + (e?.message || String(e)),
+      });
+      setTimeout(() => setSwitchNotice(null), 5000);
     }
   };
 
@@ -558,6 +591,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
   return (
     <div className="w-full max-w-[1400px] mx-auto px-4 py-3 flex flex-col gap-3 select-none animate-in fade-in-30 duration-200">
+      {switchNotice && (
+        <div
+          className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full text-xs font-medium shadow-2xl backdrop-blur-xl flex items-center gap-2.5 animate-in fade-in slide-in-from-bottom-3 duration-250 pointer-events-none ${
+            switchNotice.type === 'error'
+              ? 'bg-rose-600/95 text-white border border-rose-400/30'
+              : 'bg-zinc-900/90 text-white dark:bg-white/95 dark:text-zinc-900 border border-white/10'
+          }`}
+        >
+          <span className="tracking-wide">{switchNotice.message}</span>
+        </div>
+      )}
       {/* ============================================================== */}
       {/* 【第一层：4 列首页专属运维 KPI（账号资产 / 双池余量 / 实时遥测）】 */}
       {/* ============================================================== */}
@@ -592,9 +636,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             <Sparkles className="w-3.5 h-3.5 text-slate-400/80 dark:text-zinc-500" />
           </div>
           <div className="my-1 flex items-baseline gap-1.5">
-            <span className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
-              {claudePoolPct}%
-            </span>
+            {claudePoolPct === null ? (
+              <span className="text-sm font-semibold text-slate-400 dark:text-zinc-500">
+                {tUi(lang, 'quota_pending_refresh')}
+              </span>
+            ) : (
+              <span className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
+                {claudePoolPct}%
+              </span>
+            )}
             <span className="text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium">
               {poolStats.claudeReadyCount} {tUi(lang, 'dash_ready_pool')}
             </span>
@@ -616,9 +666,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             <ShieldCheck className="w-3.5 h-3.5 text-slate-400/80 dark:text-zinc-500" />
           </div>
           <div className="my-1 flex items-baseline gap-1.5">
-            <span className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
-              {geminiPoolPct}%
-            </span>
+            {geminiPoolPct === null ? (
+              <span className="text-sm font-semibold text-slate-400 dark:text-zinc-500">
+                {tUi(lang, 'quota_pending_refresh')}
+              </span>
+            ) : (
+              <span className="text-xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
+                {geminiPoolPct}%
+              </span>
+            )}
             <span className="text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium">
               {poolStats.geminiReadyCount} {tUi(lang, 'dash_ready_pool')}
             </span>
@@ -710,7 +766,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                     {currentHostAcc.email}
                   </span>
                   <span
-                    className={`px-1.5 py-0.5 text-[8.5px] font-semibold rounded border shrink-0 ${
+                    className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border shrink-0 ${
                       currentHostAcc.tag === 'PRO' || currentHostAcc.tag.includes('PRO')
                         ? 'bg-blue-500/20 text-blue-300 border-blue-400/25'
                         : currentHostAcc.tag === 'ULTRA' || currentHostAcc.tag.includes('ULTRA')
@@ -730,12 +786,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                     ...(!hideClaudeQuota ? [{ name: 'Claude', pct: currentHostAcc.claude, dotColor: '#a855f7', glow: 'rgba(168,85,247,0.65)', textCls: 'text-purple-300' }] : []),
                     { name: 'Gemini', pct: currentHostAcc.gemini, dotColor: '#34d399', glow: 'rgba(52,211,153,0.65)', textCls: 'text-emerald-300' },
                   ].map((b) => {
-                    const activeCols = Math.round((b.pct / 100) * 12);
+                    const activeCols = b.pct === null ? 0 : Math.round((b.pct / 100) * 12);
                     return (
                       <div key={b.name} className="flex flex-col gap-1">
                         <div className="flex items-center justify-between">
                           <span className={`font-semibold ${b.textCls}`}>{b.name}</span>
-                          <span className="font-bold text-white">{b.pct}%</span>
+                          <span className="font-bold text-white">{b.pct === null ? tUi(lang, 'quota_pending_refresh') : `${b.pct}%`}</span>
                         </div>
                         <div className="h-5 rounded-md bg-black/50 border border-white/10 px-1.5 py-1 grid grid-cols-12 gap-0.5 items-center">
                           {Array.from({ length: 12 }, (_, colIdx) => {
@@ -800,7 +856,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                           <div className="flex items-center gap-1.5 min-w-0">
                             <p className="truncate font-medium">{acc.email}</p>
                             <span
-                              className={`px-1 py-[1px] text-[8.5px] font-bold rounded border shrink-0 leading-tight ${
+                              className={`px-1 py-[1px] text-[10px] font-bold rounded border shrink-0 leading-tight ${
                                 acc.tier === 'ULTRA'
                                   ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
                                   : acc.tier === 'PRO'
@@ -814,9 +870,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                             </span>
                           </div>
                           <div className="flex items-center gap-2 text-[9.5px] opacity-75 mt-0.5 font-mono">
-                            {!hideClaudeQuota && <span className="text-purple-500 font-semibold">C:{acc.claude}%</span>}
-                            <span className="text-blue-500 font-semibold">G:{acc.gemini}%</span>
-                            <span>{formatResetCountdown(acc.reset)}</span>
+                            {!hideClaudeQuota && <span className="text-purple-500 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>}
+                            <span className="text-blue-500 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
+                            <span>
+                              {acc.reset
+                                ? formatResetCountdown(acc.reset)
+                                : tUi(lang, 'quota_pending_refresh')}
+                            </span>
                           </div>
                         </div>
                         {acc.email === currentHostAcc.email && <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0 ml-2" />}
@@ -928,19 +988,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           {/* 4 态健康微卡 */}
           <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-gray-100 dark:border-white/5">
             <div className="py-1 rounded-lg bg-emerald-500/[0.08]">
-              <span className="text-[8.5px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ok')}</span>
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ok')}</span>
               <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400">{poolStats.healthyCount}</span>
             </div>
             <div className="py-1 rounded-lg bg-amber-500/[0.08]">
-              <span className="text-[8.5px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_warn')}</span>
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_warn')}</span>
               <span className="text-xs font-bold font-mono text-amber-500">{poolStats.warningCount}</span>
             </div>
             <div className="py-1 rounded-lg bg-rose-500/[0.08]">
-              <span className="text-[8.5px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ban')}</span>
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ban')}</span>
               <span className="text-xs font-bold font-mono text-rose-500">{poolStats.bannedCount}</span>
             </div>
             <div className="py-1 rounded-lg bg-gray-100/80 dark:bg-white/[0.04]">
-              <span className="text-[8.5px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_off')}</span>
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_off')}</span>
               <span className="text-xs font-bold font-mono text-gray-400">{poolStats.disabledCount}</span>
             </div>
           </div>
@@ -1014,7 +1074,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             })()}
           </div>
 
-          <div className="flex items-center justify-between text-[8.5px] font-mono text-gray-400 pt-1 border-t border-gray-100 dark:border-white/5">
+          <div className="flex items-center justify-between text-[10px] font-mono text-gray-400 pt-1 border-t border-gray-100 dark:border-white/5">
             <span>{pulseBars[0]?.time || '00:00'}</span>
             <div className="flex items-center gap-2">
               <span className="flex items-center gap-1" title="≥ 120 tok/s"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />{tUi(lang, 'equalizer_fast')}</span>
@@ -1096,7 +1156,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                             {acc.email}
                           </span>
                           <span
-                            className={`px-1 py-[1px] text-[8.5px] font-bold rounded border shrink-0 leading-tight ${
+                            className={`px-1 py-[1px] text-[10px] font-bold rounded border shrink-0 leading-tight ${
                               acc.tier === 'ULTRA'
                                 ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
                                 : acc.tier === 'PRO'
@@ -1110,10 +1170,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                           </span>
                         </div>
                         <div className="text-[9px] font-mono text-gray-400 flex items-center gap-1.5 mt-0.5">
-                          {!hideClaudeQuota && <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude}%</span>}
-                          <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini}%</span>
+                          {!hideClaudeQuota && <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>}
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
                           <span className="px-1.5 py-[1px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
-                            {formatResetCountdown(acc.reset)}
+                            {acc.reset
+                              ? formatResetCountdown(acc.reset)
+                              : tUi(lang, 'quota_pending_refresh')}
                           </span>
                         </div>
                       </div>

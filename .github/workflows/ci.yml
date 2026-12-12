@@ -34,7 +34,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: crates/am-gui/ui
-        run: npm install --legacy-peer-deps
+        run: npm ci
 
       - name: TypeScript check
         working-directory: crates/am-gui/ui
@@ -67,7 +67,7 @@ jobs:
       - name: Build frontend dist for the Tauri build script
         working-directory: crates/am-gui/ui
         run: |
-          npm install --legacy-peer-deps
+          npm ci
           npm run build
 
       - name: Check Rust formatting
@@ -83,3 +83,24 @@ jobs:
         run: |
           node scripts/prepare-sidecar.mjs
           cargo build --release -p am-gui
+
+  rust-cross-platform:
+    name: Rust checks & tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo check (exclude the Tauri GUI shell)
+        run: cargo check --workspace --exclude am-gui
+
+      - name: Run tests
+        run: cargo test --release -p am-core -p am-bridge -p am-proxy -p am-local-usage -p am-cli

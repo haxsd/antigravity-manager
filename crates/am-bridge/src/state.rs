@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use am_core::config::BridgeConfig;
@@ -61,6 +61,8 @@ pub struct BridgeStatus {
     pub mcp_endpoint: Option<String>,
     pub active_grants: usize,
     pub error: Option<String>,
+    /// 配置版本号：每次成功应用配置后递增，供前端判断运行时/磁盘是否同步
+    pub config_version: u64,
 }
 
 /// 公网基地址解析结果。
@@ -131,6 +133,9 @@ struct BridgeInner {
     last_error: RwLock<Option<String>>,
     started_at: RwLock<Option<i64>>,
     shutting_down: AtomicBool,
+    /// 启停/配置变更的串行操作锁，避免 stop/start 交错
+    op_lock: Arc<tokio::sync::Mutex<()>>,
+    config_version: AtomicU64,
 }
 
 /// 桥接服务管理器（Tauri State 使用）。
@@ -162,6 +167,8 @@ impl BridgeManager {
                 last_error: RwLock::new(None),
                 started_at: RwLock::new(None),
                 shutting_down: AtomicBool::new(false),
+                op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                config_version: AtomicU64::new(0),
             }),
         })
     }
@@ -281,12 +288,22 @@ impl BridgeManager {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
+            config_version: self.inner.config_version.load(Ordering::Relaxed),
         }
     }
 
     /// 更新配置；若运行中则仅热更新（工作区/档位/暂停开关立即生效），
     /// 端口变化则平滑重启监听。启动失败会回滚内存配置，避免状态分裂。
     pub async fn update_config(&self, new_cfg: BridgeConfig) -> Result<BridgeStatus, BridgeError> {
+        let _op = self.inner.op_lock.lock().await;
+        self.update_config_locked(new_cfg).await
+    }
+
+    /// 持锁版本：调用方必须已持有 `op_lock`。
+    async fn update_config_locked(
+        &self,
+        new_cfg: BridgeConfig,
+    ) -> Result<BridgeStatus, BridgeError> {
         if let Some(raw) = new_cfg.workspace_root.as_deref() {
             if !raw.trim().is_empty() {
                 crate::security::validate_workspace_root(raw)?;
@@ -298,24 +315,59 @@ impl BridgeManager {
         *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = new_cfg.clone();
         if was_running {
             if port_changed || !new_cfg.enabled {
-                self.stop().await;
+                self.stop_locked().await;
                 if new_cfg.enabled {
-                    if let Err(e) = self.start().await {
+                    if let Err(e) = self.start_locked().await {
                         *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = old.clone();
                         if old.enabled {
-                            let _ = self.start().await;
+                            let _ = self.start_locked().await;
                         }
                         return Err(e);
                     }
                 }
             }
         } else if new_cfg.enabled {
-            if let Err(e) = self.start().await {
+            if let Err(e) = self.start_locked().await {
                 *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = old;
                 return Err(e);
             }
         }
+        self.inner.config_version.fetch_add(1, Ordering::SeqCst);
         Ok(self.status())
+    }
+
+    /// 应用配置并持久化，保证「运行时与磁盘」一致：
+    /// 先应用运行时，再落盘；落盘失败时回滚运行时与内存配置，避免出现「服务已运行但配置未保存」。
+    pub async fn update_config_with_persist<F, E>(
+        &self,
+        new_cfg: BridgeConfig,
+        persist: F,
+    ) -> Result<BridgeStatus, String>
+    where
+        F: FnOnce(&BridgeConfig) -> Result<(), E>,
+        E: std::fmt::Display,
+    {
+        let _op = self.inner.op_lock.lock().await;
+        let old = self.config();
+        let was_running = self.is_running();
+        let status = self
+            .update_config_locked(new_cfg.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if let Err(err) = persist(&new_cfg) {
+            // 回滚运行时状态与内存配置
+            *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = old.clone();
+            let now_running = self.is_running();
+            if now_running {
+                self.stop_locked().await;
+            }
+            if was_running && old.enabled {
+                let _ = self.start_locked().await;
+            }
+            return Err(format!("配置未能持久化（已回滚运行时状态）: {err}"));
+        }
+        Ok(status)
     }
 
     /// 仅写入配置，不触发启停（启动引导 / 单元测试使用）。
@@ -325,16 +377,23 @@ impl BridgeManager {
 
     /// 应用已持久化配置（启动时调用）。
     pub async fn apply_saved_config(&self, cfg: BridgeConfig) -> Result<(), BridgeError> {
+        let _op = self.inner.op_lock.lock().await;
         let should_start = cfg.enabled && cfg.auto_start_with_app;
         self.set_config(cfg);
         if should_start {
-            self.start().await?;
+            self.start_locked().await?;
         }
         Ok(())
     }
 
     /// 启动 HTTP 服务（绑定 127.0.0.1）。
     pub async fn start(&self) -> Result<BridgeStatus, BridgeError> {
+        let _op = self.inner.op_lock.lock().await;
+        self.start_locked().await
+    }
+
+    /// 持锁版本：调用方必须已持有 `op_lock`（避免重入死锁）。
+    async fn start_locked(&self) -> Result<BridgeStatus, BridgeError> {
         if self.is_running() {
             return Ok(self.status());
         }
@@ -420,6 +479,12 @@ impl BridgeManager {
 
     /// 停止 HTTP 服务。
     pub async fn stop(&self) -> BridgeStatus {
+        let _op = self.inner.op_lock.lock().await;
+        self.stop_locked().await
+    }
+
+    /// 持锁版本：调用方必须已持有 `op_lock`。
+    async fn stop_locked(&self) -> BridgeStatus {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         let handle = {
             let mut guard = self.inner.handle.lock().unwrap_or_else(|e| e.into_inner());
@@ -524,5 +589,50 @@ mod tests {
         let c1 = mgr.tool_context().unwrap();
         let c2 = mgr.tool_context().unwrap();
         assert!(Arc::ptr_eq(&c1.io_semaphore, &c2.io_semaphore));
+    }
+
+    #[tokio::test]
+    async fn persist_failure_rolls_back_runtime_and_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let cfg = BridgeConfig {
+            enabled: true,
+            port: 0,
+            workspace_root: Some(workspace.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+
+        let err = mgr
+            .update_config_with_persist::<_, String>(cfg, |_| Err("disk full".to_string()))
+            .await
+            .unwrap_err();
+        assert!(err.contains("配置未能持久化"), "unexpected: {err}");
+
+        // 运行时与内存配置都必须回滚
+        assert!(
+            !mgr.is_running(),
+            "service must be stopped after failed persist"
+        );
+        let now = mgr.config();
+        assert!(!now.enabled);
+        assert_ne!(now.port, 0);
+        assert!(mgr.status().workspace_root.is_none());
+    }
+
+    #[tokio::test]
+    async fn successful_update_bumps_config_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        let before = mgr.status().config_version;
+
+        let cfg = BridgeConfig::default();
+        let status = mgr
+            .update_config_with_persist::<_, String>(cfg, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(status.config_version, before + 1);
     }
 }

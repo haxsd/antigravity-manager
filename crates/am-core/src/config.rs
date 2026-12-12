@@ -318,6 +318,9 @@ pub struct AppConfig {
     pub bridge: BridgeConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    /// 保留旧版 / 其他工具写入的未知顶层字段，避免保存设置时静默丢失
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 static CONFIG_IO_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -332,17 +335,35 @@ impl AppConfig {
         Ok(home.join(".antigravity_tools").join("config.json"))
     }
 
+    /// 加载配置；解析失败时先备份损坏文件（防止下次保存覆写原始配置）再回退默认值。
     fn load_unlocked() -> Self {
-        if let Ok(p) = Self::config_path() {
-            if p.exists() {
-                if let Ok(content) = fs::read_to_string(&p) {
-                    if let Ok(cfg) = serde_json::from_str(&content) {
-                        return cfg;
-                    }
-                }
+        Self::try_load_unlocked().unwrap_or_default()
+    }
+
+    fn try_load_unlocked() -> Result<Self> {
+        let p = Self::config_path()?;
+        if !p.exists() {
+            return Ok(Self::default());
+        }
+        let content = fs::read_to_string(&p)
+            .with_context(|| format!("Failed to read config file: {:?}", p))?;
+        match serde_json::from_str::<Self>(&content) {
+            Ok(cfg) => Ok(cfg),
+            Err(err) => {
+                let ts = chrono::Utc::now().timestamp();
+                let backup = p.with_file_name(format!("config.json.corrupt.{ts}"));
+                let backup_note = match fs::copy(&p, &backup) {
+                    Ok(_) => format!("backed up to {:?}", backup),
+                    Err(e) => format!("backup failed: {e}"),
+                };
+                tracing::warn!(
+                    target: "am-core::config",
+                    "config.json is corrupted ({err}); {}",
+                    backup_note
+                );
+                Err(err).with_context(|| format!("config.json is corrupted; {backup_note}"))
             }
         }
-        Self::default()
     }
 
     fn save_unlocked(&self) -> Result<()> {
@@ -358,6 +379,12 @@ impl AppConfig {
     pub fn load() -> Self {
         let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
         Self::load_unlocked()
+    }
+
+    /// 严格加载：文件损坏时返回结构化错误（已自动备份损坏文件），供需要拒绝静默降级的调用方使用。
+    pub fn try_load() -> Result<Self> {
+        let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
+        Self::try_load_unlocked()
     }
 
     pub fn save(&self) -> Result<()> {

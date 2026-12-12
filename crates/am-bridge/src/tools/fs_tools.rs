@@ -1,8 +1,12 @@
 //! 文件系统工具：列出 / glob / 搜索 / 读取 / 改写 / 删除 / 快照管理。
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{bool_arg, ok, str_arg, tool_schema, u64_arg, ToolContext, ToolOutput};
 use crate::checkpoint::{atomic_write, ChangeAction};
@@ -109,7 +113,7 @@ pub fn def_files_patch() -> Value {
     tool_schema(
         "files_patch",
         "精确替换文件片段",
-        "对文本文件做精确片段替换（保留原换行符与 BOM），修改前自动留存可回滚快照。支持单文件（path + edits）或批量多文件（files: [{path, edits}]，上限 10 个文件，一次审批改多文件）。所有文件先做全量内存预检；写盘阶段若某个文件失败，会自动回滚本次已成功修改的前序文件。",
+        "对文本文件做精确片段替换（保留原换行符与 BOM），修改前自动留存可回滚快照。支持单文件（path + edits）或批量多文件（files: [{path, edits}]，上限 10 个文件，一次审批改多文件）。所有文件先做全量内存预检；提交前对全部目标文件做 size + mtime + sha256 指纹 CAS 复核（若期间被外部进程修改则整体中止），并以「先写临时文件、再统一替换」的方式提交；任一文件失败会自动回滚本次已成功修改的前序文件。",
         json!({
             "path": {"type": "string", "description": "单文件模式：相对工作区的文件路径"},
             "edits": {
@@ -570,12 +574,100 @@ fn detect_newline(raw: &[u8]) -> &'static str {
     }
 }
 
+/// 文件指纹：用于写入前 compare-and-swap，避免覆盖外部进程的新修改。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    pub size: u64,
+    pub mtime_nanos: Option<u128>,
+    pub sha256: String,
+}
+
+/// 计算文件当前指纹（size + mtime + sha256）。
+pub(crate) fn compute_fingerprint(path: &Path) -> Result<FileFingerprint, String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| format!("{}: 读取文件属性失败: {e}", path.display()))?;
+    let mtime_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_nanos()));
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("{}: 读取文件内容失败: {e}", path.display()))?;
+    let digest = Sha256::digest(&bytes);
+    Ok(FileFingerprint {
+        size: metadata.len(),
+        mtime_nanos,
+        sha256: hex::encode(digest),
+    })
+}
+
 /// 单个文件的预检结果（尚未写盘）。
 struct PreparedPatch {
     rel: String,
-    target: std::path::PathBuf,
+    target: PathBuf,
     final_text: String,
     edits: usize,
+    fingerprint: FileFingerprint,
+}
+
+/// 预检阶段读取到的原文件（保存内容以便提交失败时恢复旧实体）。
+struct StagedPatch {
+    tmp_path: PathBuf,
+}
+
+fn cleanup_staged(staged: &[StagedPatch]) {
+    for item in staged {
+        let _ = std::fs::remove_file(&item.tmp_path);
+    }
+}
+
+/// 阶段一：为全部目标预写同目录临时文件（不触碰任何原文件）。
+fn stage_prepared_patches(prepared: &[PreparedPatch]) -> Result<Vec<StagedPatch>, String> {
+    let mut staged: Vec<StagedPatch> = Vec::with_capacity(prepared.len());
+    for p in prepared {
+        let parent = p
+            .target
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let file_name = p
+            .target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+        let tmp_path = parent.join(format!(
+            ".am-patch-{}-{}.tmp",
+            file_name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp_path)?;
+            file.write_all(p.final_text.as_bytes())?;
+            file.sync_all()
+        })();
+        match write_res {
+            Ok(()) => staged.push(StagedPatch { tmp_path }),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                cleanup_staged(&staged);
+                return Err(format!("预写 {} 临时文件失败: {e}", p.rel));
+            }
+        }
+    }
+    Ok(staged)
+}
+
+/// 阶段二：对全部目标做全量 CAS 指纹复核，任一变化即整体中止。
+fn verify_fingerprints(prepared: &[PreparedPatch]) -> Result<(), String> {
+    for p in prepared {
+        let current = compute_fingerprint(&p.target)?;
+        if current != p.fingerprint {
+            return Err(format!(
+                "{}: 预检后文件已被外部修改（size/mtime/sha256 变化），已中止写入以免覆盖新内容；请重新读取后再提交",
+                p.rel
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 纯内存预检：解析路径、读取原文、校验全部 target 唯一命中，并演练生成最终文本。
@@ -584,6 +676,7 @@ fn prepare_patch(root: &Path, rel: &str, edits: &[Value]) -> Result<PreparedPatc
         return Err(format!("{rel}: edits 不能为空"));
     }
     let target = resolve_workspace_path(root, rel, true).map_err(|e| e.to_string())?;
+    let fingerprint = compute_fingerprint(&target).map_err(|e| format!("{rel}: 读取失败: {e}"))?;
     let original_bytes = std::fs::read(&target).map_err(|e| format!("{rel}: 读取失败: {e}"))?;
     let newline = detect_newline(&original_bytes);
     let mut text =
@@ -625,27 +718,51 @@ fn prepare_patch(root: &Path, rel: &str, edits: &[Value]) -> Result<PreparedPatc
         target,
         final_text,
         edits: edits.len(),
+        fingerprint,
     })
 }
 
-/// 阶段二：逐个建快照并写盘；任一文件写入失败时，逆序回滚本次已成功写入的文件。
+/// 阶段二：先 staging 再全量 CAS 复核，最后逐个建快照、再复核指纹并提交；
+/// 任一文件失败时清理剩余临时文件，并逆序回滚已成功写入的文件。
 fn commit_prepared_patches(
     checkpoints: &crate::checkpoint::CheckpointStore,
     root: &Path,
     prepared: &[PreparedPatch],
     writer: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
 ) -> Result<Vec<Value>, String> {
+    let staged = stage_prepared_patches(prepared)?;
+    if let Err(err) = verify_fingerprints(prepared) {
+        cleanup_staged(&staged);
+        return Err(err);
+    }
+
     let mut results: Vec<Value> = Vec::new();
     let mut applied: Vec<String> = Vec::new();
-    for p in prepared {
-        let outcome = checkpoints
-            .create(root, &p.target, &p.rel, ChangeAction::Modify)
-            .map_err(|e| e.to_string())
+    let mut failure: Option<String> = None;
+
+    for (idx, p) in prepared.iter().enumerate() {
+        let outcome = compute_fingerprint(&p.target)
+            .and_then(|current| {
+                if current != p.fingerprint {
+                    Err(format!(
+                        "{}: 预检后文件已被外部修改（size/mtime/sha256 变化），已中止写入",
+                        p.rel
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|_| {
+                checkpoints
+                    .create(root, &p.target, &p.rel, ChangeAction::Modify)
+                    .map_err(|e| e.to_string())
+            })
             .and_then(|checkpoint| {
                 writer(&p.target, p.final_text.as_bytes())
                     .map_err(|e| format!("写入 {} 失败: {e}", p.rel))?;
                 Ok(checkpoint)
             });
+
         match outcome {
             Ok(checkpoint) => {
                 applied.push(checkpoint.id.clone());
@@ -655,26 +772,38 @@ fn commit_prepared_patches(
                     "checkpoint_id": checkpoint.id,
                     "new_size": p.final_text.len(),
                 }));
-            }
-            Err(err) => {
-                let mut rollback_failures: Vec<String> = Vec::new();
-                for id in applied.iter().rev() {
-                    if let Err(e) = checkpoints.restore(root, id) {
-                        rollback_failures.push(format!("{id}: {e}"));
+                if let Some(rest) = staged.get(idx..) {
+                    if let Some(current) = rest.first() {
+                        let _ = std::fs::remove_file(&current.tmp_path);
                     }
                 }
-                let rolled_back = applied.len() - rollback_failures.len();
-                let mut msg = format!("{err}；已自动回滚 {rolled_back} 个先前已修改的文件");
-                if !rollback_failures.is_empty() {
-                    msg.push_str(&format!(
-                        "，但以下快照回滚失败，请手动检查：{}",
-                        rollback_failures.join("; ")
-                    ));
-                }
-                return Err(msg);
+            }
+            Err(err) => {
+                cleanup_staged(&staged[idx..]);
+                failure = Some(err);
+                break;
             }
         }
     }
+
+    if let Some(err) = failure {
+        let mut rollback_failures: Vec<String> = Vec::new();
+        for id in applied.iter().rev() {
+            if let Err(e) = checkpoints.restore(root, id) {
+                rollback_failures.push(format!("{id}: {e}"));
+            }
+        }
+        let rolled_back = applied.len() - rollback_failures.len();
+        let mut msg = format!("{err}；已自动回滚 {rolled_back} 个先前已修改的文件");
+        if !rollback_failures.is_empty() {
+            msg.push_str(&format!(
+                "，但以下快照回滚失败，请手动检查：{}",
+                rollback_failures.join("; ")
+            ));
+        }
+        return Err(msg);
+    }
+
     Ok(results)
 }
 
@@ -714,10 +843,17 @@ pub async fn files_patch(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, 
         jobs.push((rel, edits));
     }
 
-    // 阶段一：纯内存预检（不写盘、不建快照）
+    // 阶段一：纯内存预检（不写盘、不建快照），并拒绝重复路径
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut prepared: Vec<PreparedPatch> = Vec::new();
     for (rel, edits) in &jobs {
-        prepared.push(prepare_patch(&root, rel, edits)?);
+        let patch = prepare_patch(&root, rel, edits)?;
+        if !seen.insert(patch.target.clone()) {
+            return Err(format!(
+                "files 中存在重复路径: {rel}（同一路径只能出现一次，请合并为同一条 edits）"
+            ));
+        }
+        prepared.push(patch);
     }
 
     // 阶段二：全部预检通过后才依次落盘；任一写入失败自动回滚已改文件
@@ -822,13 +958,83 @@ mod tests {
 
     fn prepared(dir: &Path, name: &str, text: &str) -> PreparedPatch {
         let target = dir.join(name);
-        std::fs::write(&target, "original").unwrap();
+        if !target.exists() {
+            std::fs::write(&target, "original").unwrap();
+        }
+        let fingerprint = compute_fingerprint(&target).unwrap();
         PreparedPatch {
             rel: name.to_string(),
             target,
             final_text: text.to_string(),
             edits: 1,
+            fingerprint,
         }
+    }
+
+    #[test]
+    fn commit_prepared_patches_rejects_overwritten_file_after_precheck() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::checkpoint::CheckpointStore::open(&dir.path().join("data")).unwrap();
+
+        let batch = vec![
+            prepared(&root, "a.txt", "a-new"),
+            prepared(&root, "b.txt", "b-new"),
+        ];
+
+        // 模拟用户在编辑器里刚保存了新内容
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(root.join("b.txt"), "external edit").unwrap();
+
+        let err = commit_prepared_patches(&store, &root, &batch, atomic_write).unwrap_err();
+        assert!(err.contains("已被外部修改"), "unexpected: {err}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.txt")).unwrap(),
+            "external edit"
+        );
+        assert!(store.list(Some(&root), 10).unwrap().is_empty());
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".am-patch-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind");
+    }
+
+    #[test]
+    fn commit_prepared_patches_leaves_no_temp_files_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::checkpoint::CheckpointStore::open(&dir.path().join("data")).unwrap();
+        let batch = vec![
+            prepared(&root, "a.txt", "first-new"),
+            prepared(&root, "b.txt", "second-new"),
+        ];
+
+        let err = commit_prepared_patches(&store, &root, &batch, |path, bytes| {
+            if path.ends_with("b.txt") {
+                return Err(std::io::Error::other("disk full"));
+            }
+            std::fs::write(path, bytes)
+        })
+        .unwrap_err();
+        assert!(err.contains("写入 b.txt 失败"), "unexpected: {err}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "original"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".am-patch-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind");
     }
 
     #[test]

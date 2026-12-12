@@ -86,7 +86,7 @@ export interface AccountItem {
   statusReason?: string;
   banAppealUrl?: string;
   rawError?: string;
-  refreshToken?: string;
+  hasRefreshToken?: boolean;
   fingerprint?: string;
 }
 
@@ -298,6 +298,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       pointerDragCleanupRef.current?.();
     };
   }, []);
+  const [batchTagInput, setBatchTagInput] = useState('');
   const pointerDragRef = useRef<{
     sourceId: string;
     startX: number;
@@ -308,7 +309,16 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
 
   // 弹窗状态 (指纹、标签管理、JSON导入导出、添加账号/重新授权、异常详情/申诉、删除确认)
   const [activeModal, setActiveModal] = useState<{
-    type: 'fingerprint' | 'tags' | 'export' | 'import' | 'oauth' | 'error' | 'deleteConfirm';
+    type:
+      | 'fingerprint'
+      | 'tags'
+      | 'export'
+      | 'import'
+      | 'oauth'
+      | 'error'
+      | 'deleteConfirm'
+      | 'batchDeleteConfirm'
+      | 'batchTag';
     account?: AccountItem;
   } | null>(null);
   const [tempTagInput, setTempTagInput] = useState('');
@@ -489,7 +499,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
             statusReason,
             banAppealUrl,
             rawError: rawReason || undefined,
-            refreshToken: acc.token?.refresh_token || undefined,
+            hasRefreshToken: Boolean(acc.token?.has_refresh_token),
             geminiQuota,
             claudeQuota,
             argonQuota,
@@ -824,18 +834,30 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     }
   };
 
-  // 复制账号 Refresh Token (RT)
-  const handleCopyRefreshToken = (id: string) => {
+  // 复制账号 Refresh Token (RT)：凭据不再进入 WebView，复制操作改走后端凭据导出
+  const handleCopyRefreshToken = async (id: string) => {
     const target = accounts.find((a) => a.id === id);
-    if (target?.refreshToken) {
-      navigator.clipboard?.writeText(target.refreshToken);
-      setCopiedId(id);
-      setSwitchToast({
-        message: tUi(lang, 'toast_copied_rt'),
-        type: 'success',
-      });
-      setTimeout(() => setCopiedId(null), 2000);
-      setTimeout(() => setSwitchToast(null), 2000);
+    if (target?.hasRefreshToken) {
+      try {
+        const json = await api.exportAccountsBackup([id]);
+        const parsed = JSON.parse(json) as { accounts?: Array<{ refresh_token?: string }> };
+        const token = parsed.accounts?.[0]?.refresh_token;
+        if (!token) throw new Error(tUi(lang, 'toast_no_rt'));
+        await navigator.clipboard?.writeText(token);
+        setCopiedId(id);
+        setSwitchToast({
+          message: tUi(lang, 'toast_copied_rt'),
+          type: 'success',
+        });
+        setTimeout(() => setCopiedId(null), 2000);
+        setTimeout(() => setSwitchToast(null), 2000);
+      } catch (e: any) {
+        setSwitchToast({
+          message: tUi(lang, 'toast_no_rt') + (e?.message || String(e)),
+          type: 'error',
+        });
+        setTimeout(() => setSwitchToast(null), 3200);
+      }
     } else {
       setSwitchToast({
         message: tUi(lang, 'toast_no_rt'),
@@ -845,21 +867,16 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     }
   };
 
-  // 下载单个账号凭据 JSON 文件 (对齐主分支格式 {"accounts": [{"email": "...", "refresh_token": "..."}]})
-  const handleDownloadCredentialsJson = (id: string) => {
+  // 下载单个账号凭据 JSON 文件：由 Rust 侧直接生成，凭据明文不经过 WebView 逻辑拼装
+  const handleDownloadCredentialsJson = async (id: string) => {
     const target = accounts.find((a) => a.id === id);
     if (!target) return;
     try {
+      if (!target.hasRefreshToken) {
+        throw new Error(tUi(lang, 'toast_no_rt'));
+      }
+      const jsonContent = await api.exportAccountsBackup([id]);
       const fileName = `${target.email.replace(/[@.]/g, '_')}_account.json`;
-      const exportPayload = {
-        accounts: [
-          {
-            email: target.email,
-            refresh_token: target.refreshToken || '',
-          },
-        ],
-      };
-      const jsonContent = JSON.stringify(exportPayload, null, 2);
       const blob = new Blob([jsonContent], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -984,17 +1001,27 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
   };
 
   // 批量删除
-  const handleBatchDelete = async () => {
-    if (!confirm(tUi(lang, 'prompt_batch_delete', { count: selectedIds.length }))) {
-      return;
-    }
+  const handleBatchDelete = () => {
+    if (selectedIds.length === 0) return;
+    setActiveModal({ type: 'batchDeleteConfirm' });
+  };
+
+  const handleExecuteBatchDelete = async () => {
+    const count = selectedIds.length;
     try {
       await api.deleteAccounts(selectedIds);
       setAccounts((prev) => prev.filter((a) => !selectedIds.includes(a.id)));
       setSelectedIds([]);
+      setActiveModal(null);
       await loadAccountsData();
-    } catch (e) {
-      setSwitchToast({ type: 'error', message: String(e) });
+      setSwitchToast({
+        type: 'success',
+        message: tUi(lang, 'batch_delete_done', { count }),
+      });
+      setTimeout(() => setSwitchToast(null), 3500);
+    } catch (e: any) {
+      setSwitchToast({ type: 'error', message: tUi(lang, 'toast_delete_failed') + (e?.message || String(e)) });
+      setTimeout(() => setSwitchToast(null), 3500);
       await loadAccountsData();
     }
   };
@@ -1046,15 +1073,20 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
   };
 
   // 批量打标签
-  const handleBatchTag = async () => {
-    const tag = prompt(tUi(lang, 'prompt_batch_tag'));
-    if (!tag || !tag.trim()) return;
-    const clean = tag.trim();
+  const handleBatchTag = () => {
+    if (selectedIds.length === 0) return;
+    setBatchTagInput('');
+    setActiveModal({ type: 'batchTag' });
+  };
+
+  const handleExecuteBatchTag = async () => {
+    const clean = batchTagInput.trim();
+    if (!clean) return;
 
     const failed: string[] = [];
     for (const id of selectedIds) {
       const acc = accounts.find((a) => a.id === id);
-      if (acc && !acc.tags.includes(clean)) {
+      if (acc && !acc.tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
         const nextTags = [...acc.tags, clean];
         try {
           await api.setAccountTags(id, nextTags);
@@ -1063,8 +1095,15 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
         }
       }
     }
+    setActiveModal(null);
+    setBatchTagInput('');
     await loadAccountsData();
-    if (failed.length) setSwitchToast({ type: 'error', message: failed.join(', ') });
+    if (failed.length) {
+      setSwitchToast({ type: 'error', message: failed.join(', ') });
+    } else {
+      setSwitchToast({ type: 'success', message: tUi(lang, 'settings_saved') });
+    }
+    setTimeout(() => setSwitchToast(null), 3500);
   };
 
   // 重新生成独立设备指纹
@@ -1072,19 +1111,15 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     try {
       const updated = await api.regenerateDeviceProfile(accountId);
       const newFp =
-        updated.device_profile?.dev_device_id ||
-        updated.device_profile?.machine_id ||
-        `fp_regen_${Math.random().toString(36).substring(2, 10)}`;
-
+        updated.device_profile?.dev_device_id || updated.device_profile?.machine_id || '';
       setAccounts((prev) =>
         prev.map((a) => (a.id === accountId ? { ...a, fingerprint: newFp } : a))
       );
-    } catch {
-      const newFp = `fp_regen_${Math.random().toString(36).substring(2, 10)}`;
-      setAccounts((prev) =>
-        prev.map((a) => (a.id === accountId ? { ...a, fingerprint: newFp } : a))
-      );
+      setSwitchToast({ type: 'success', message: tUi(lang, 'settings_saved') });
+    } catch (e: any) {
+      setSwitchToast({ type: 'error', message: e?.message || String(e) });
     }
+    setTimeout(() => setSwitchToast(null), 3500);
     setActiveModal(null);
   };
 
@@ -1093,12 +1128,17 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     if (!importJsonInput.trim()) return;
     try {
       const report = await api.importAccountsBackup(importJsonInput, true);
-      alert(tUi(lang, 'toast_import_report', { imported: report.imported, overwritten: report.overwritten, skipped: report.skipped }));
+      setSwitchToast({
+        type: 'success',
+        message: tUi(lang, 'toast_import_report', { imported: report.imported, overwritten: report.overwritten, skipped: report.skipped }),
+      });
+      setTimeout(() => setSwitchToast(null), 3500);
       setActiveModal(null);
       setImportJsonInput('');
       await loadAccountsData();
     } catch (e: any) {
-      alert(tUi(lang, 'toast_import_failed') + (e.message || String(e)));
+      setSwitchToast({ type: 'error', message: tUi(lang, 'toast_import_failed') + (e.message || String(e)) });
+      setTimeout(() => setSwitchToast(null), 3500);
     }
   };
 
@@ -1122,7 +1162,8 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       });
       setActiveModal(null);
     } catch (e: any) {
-      alert(tUi(lang, 'toast_export_failed') + (e?.message || String(e)));
+      setSwitchToast({ type: 'error', message: tUi(lang, 'toast_export_failed') + (e?.message || String(e)) });
+      setTimeout(() => setSwitchToast(null), 3500);
       setActiveModal(null);
     }
   };
@@ -2674,6 +2715,93 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>{tUi(lang, 'acc_confirm_delete')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 8. 批量删除确认模态 */}
+            {activeModal.type === 'batchDeleteConfirm' && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center font-bold">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                      {tUi(lang, 'batch_delete_title')}
+                    </h3>
+                    <p className="text-xs text-rose-500 font-medium">
+                      {tUi(lang, 'prompt_batch_delete', { count: selectedIds.length })}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-gray-600 dark:text-zinc-300 space-y-1.5">
+                  <p>{tUi(lang, 'acc_delete_warning')}</p>
+                  <p className="text-[11px] text-gray-400">{tUi(lang, 'acc_delete_confirm_tip')}</p>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    onClick={() => setActiveModal(null)}
+                    className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-gray-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {tUi(lang, 'common_cancel')}
+                  </button>
+                  <button
+                    onClick={handleExecuteBatchDelete}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{tUi(lang, 'acc_confirm_delete')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 9. 批量打标签模态 */}
+            {activeModal.type === 'batchTag' && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-500/10 text-purple-600 dark:text-purple-400 flex items-center justify-center font-bold">
+                    <Tag className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                      {tUi(lang, 'batch_tag_title')}
+                    </h3>
+                    <p className="text-xs text-gray-400">
+                      {tUi(lang, 'batch_selected_count', { count: selectedIds.length })}
+                    </p>
+                  </div>
+                </div>
+
+                <input
+                  autoFocus
+                  value={batchTagInput}
+                  maxLength={15}
+                  onChange={(e) => setBatchTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && batchTagInput.trim()) handleExecuteBatchTag();
+                  }}
+                  placeholder={tUi(lang, 'batch_tag_placeholder')}
+                  className="w-full px-3.5 py-2 rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-900/60 text-xs text-gray-900 dark:text-zinc-100 outline-none focus:ring-2 focus:ring-purple-500/40"
+                />
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    onClick={() => setActiveModal(null)}
+                    className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-gray-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {tUi(lang, 'common_cancel')}
+                  </button>
+                  <button
+                    onClick={handleExecuteBatchTag}
+                    disabled={!batchTagInput.trim()}
+                    className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {tUi(lang, 'common_confirm')}
                   </button>
                 </div>
               </div>

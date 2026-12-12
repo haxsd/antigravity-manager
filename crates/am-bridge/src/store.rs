@@ -94,6 +94,21 @@ pub struct PairingCodeRecord {
 /// 已消费授权码的中间数据：(client_id, redirect_uri, code_challenge, method, family_id)
 pub type ConsumedAuthCode = (String, String, String, String, String);
 
+/// 授权码校验-消费结果：只有全部参数校验通过才会真正标记 used
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthCodeConsumeResult {
+    Consumed { family_id: String },
+    InvalidOrExpired,
+    ClientMismatch,
+    RedirectMismatch,
+    PkceFailed,
+}
+
+/// 动态客户端注册上限
+pub const MAX_OAUTH_CLIENTS: i64 = 200;
+/// 无活跃授权时允许清理的客户端最小年龄（秒）
+const STALE_CLIENT_TTL_SECS: i64 = 30 * 24 * 3600;
+
 /// 桥接存储（线程安全，内部串行化 SQLite 访问）。
 pub struct BridgeStore {
     conn: Mutex<Connection>,
@@ -219,6 +234,24 @@ impl BridgeStore {
         let client_id = format!("amb_{}", random_token(12));
         let now = chrono::Utc::now().timestamp();
         let conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM oauth_clients", [], |r| r.get(0))?;
+        if count >= MAX_OAUTH_CLIENTS {
+            // 先回收长期未授权且无活跃 grant 的客户端，仍超限则拒绝注册
+            conn.execute(
+                "DELETE FROM oauth_clients
+                 WHERE created_at < ?1
+                   AND client_id NOT IN (SELECT client_id FROM oauth_grants WHERE revoked = 0)",
+                params![now - STALE_CLIENT_TTL_SECS],
+            )?;
+            let remaining: i64 =
+                conn.query_row("SELECT COUNT(*) FROM oauth_clients", [], |r| r.get(0))?;
+            if remaining >= MAX_OAUTH_CLIENTS {
+                return Err(BridgeError::Invalid(format!(
+                    "too many registered oauth clients (limit {}), please revoke unused grants first",
+                    MAX_OAUTH_CLIENTS
+                )));
+            }
+        }
         conn.execute(
             "INSERT INTO oauth_clients(client_id, client_name, redirect_uris, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![client_id, client_name, serde_json::to_string(redirect_uris)?, now],
@@ -291,6 +324,48 @@ impl BridgeStore {
             )?;
         }
         Ok(row)
+    }
+
+    /// 校验全部参数后原子消费授权码：校验失败不消耗 code（避免攻击者烧掉合法客户端的 code）
+    pub fn verify_and_consume_auth_code(
+        &self,
+        code: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<AuthCodeConsumeResult, BridgeError> {
+        let hash = sha256_hex(code);
+        let now = chrono::Utc::now().timestamp();
+        let conn = self.lock();
+        let row: Option<(String, String, String, String)> = conn
+            .query_row(
+                "SELECT client_id, redirect_uri, code_challenge, family_id
+                 FROM oauth_codes WHERE code_hash = ?1 AND used = 0 AND expires_at > ?2",
+                params![hash, now],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((stored_client, stored_redirect, challenge, family_id)) = row else {
+            return Ok(AuthCodeConsumeResult::InvalidOrExpired);
+        };
+        if !client_id.trim().is_empty() && client_id != stored_client {
+            return Ok(AuthCodeConsumeResult::ClientMismatch);
+        }
+        if !redirect_uri.trim().is_empty() && redirect_uri != stored_redirect {
+            return Ok(AuthCodeConsumeResult::RedirectMismatch);
+        }
+        if !verify_pkce_s256(code_verifier, &challenge) {
+            return Ok(AuthCodeConsumeResult::PkceFailed);
+        }
+        let affected = conn.execute(
+            "UPDATE oauth_codes SET used = 1 WHERE code_hash = ?1 AND used = 0",
+            params![hash],
+        )?;
+        if affected == 1 {
+            Ok(AuthCodeConsumeResult::Consumed { family_id })
+        } else {
+            Ok(AuthCodeConsumeResult::InvalidOrExpired)
+        }
     }
 
     // ---------- 授权家族与 Token ----------

@@ -14,7 +14,8 @@ use serde_json::{json, Value};
 
 use crate::api::ApiState;
 use crate::mcp::resolve_public_base;
-use crate::store::verify_pkce_s256;
+use crate::state::BridgeError;
+use crate::store::AuthCodeConsumeResult;
 
 fn cors() -> HeaderMap {
     let mut h = HeaderMap::new();
@@ -97,17 +98,39 @@ async fn options_noop() -> Response {
 // ---------------- 动态客户端注册 ----------------
 
 async fn register_client(State(state): State<ApiState>, body: Json<Value>) -> Response {
+    if !state
+        .register_limiter
+        .check(20, std::time::Duration::from_secs(60))
+    {
+        let mut resp = json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many client registrations, retry later",
+        );
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return resp;
+    }
+
     let client_name = body
         .get("client_name")
         .and_then(|v| v.as_str())
         .unwrap_or("MCP Client")
+        .trim()
         .to_string();
+    if client_name.chars().count() > 128 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_client_metadata",
+            "client_name must be at most 128 characters",
+        );
+    }
     let redirect_uris: Vec<String> = body
         .get("redirect_uris")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|u| u.as_str().map(|s| s.to_string()))
+                .filter_map(|u| u.as_str().map(|s| s.trim().to_string()))
                 .collect()
         })
         .unwrap_or_default();
@@ -117,6 +140,29 @@ async fn register_client(State(state): State<ApiState>, body: Json<Value>) -> Re
             "invalid_redirect_uri",
             "redirect_uris is required",
         );
+    }
+    if redirect_uris.len() > 10 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_uri",
+            "at most 10 redirect_uris are allowed",
+        );
+    }
+    for uri in &redirect_uris {
+        if uri.chars().count() > 512 {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "each redirect_uri must be at most 512 characters",
+            );
+        }
+        if !is_allowed_redirect_uri(uri) {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_redirect_uri",
+                "redirect_uri must be https:// or a local loopback http:// address",
+            );
+        }
     }
     match state
         .manager
@@ -137,11 +183,16 @@ async fn register_client(State(state): State<ApiState>, body: Json<Value>) -> Re
             )
                 .into_response(),
         ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "server_error",
-            &e.to_string(),
-        ),
+        Err(e) => match &e {
+            BridgeError::Invalid(msg) => {
+                json_err(StatusCode::TOO_MANY_REQUESTS, "too_many_clients", msg)
+            }
+            _ => json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "server_error",
+                &e.to_string(),
+            ),
+        },
     }
 }
 
@@ -160,6 +211,21 @@ struct AuthorizeQuery {
     scope: Option<String>,
     #[serde(default)]
     error: Option<String>,
+}
+
+/// 仅允许 https:// 或本机回环 http://（localhost / 127.0.0.1 / [::1]）作为回调地址。
+fn is_allowed_redirect_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") && lower.len() > "https://".len() {
+        return true;
+    }
+    ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+        .iter()
+        .any(|prefix| {
+            lower.strip_prefix(prefix).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
+            })
+        })
 }
 
 fn redirect_host_of(uri: &str) -> String {
@@ -353,6 +419,20 @@ async fn authorize_submit(
     State(state): State<ApiState>,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
+    if !state
+        .authorize_limiter
+        .check(30, std::time::Duration::from_secs(60))
+    {
+        let mut resp = json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many authorization attempts, retry later",
+        );
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return resp;
+    }
+
     let Some((client_name, allowed_uris)) = state
         .manager
         .store()
@@ -543,15 +623,13 @@ async fn token(State(state): State<ApiState>, headers: HeaderMap, body: Bytes) -
     };
     match form.grant_type.as_str() {
         "authorization_code" => {
-            let consumed = match state.manager.store().consume_auth_code(&form.code) {
-                Ok(Some(v)) => v,
-                Ok(None) => {
-                    return json_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_grant",
-                        "authorization code is invalid or expired",
-                    )
-                }
+            let consumed = match state.manager.store().verify_and_consume_auth_code(
+                &form.code,
+                &form.client_id,
+                &form.redirect_uri,
+                &form.code_verifier,
+            ) {
+                Ok(v) => v,
                 Err(e) => {
                     return json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -560,28 +638,37 @@ async fn token(State(state): State<ApiState>, headers: HeaderMap, body: Bytes) -
                     )
                 }
             };
-            let (client_id, redirect_uri, challenge, _method, family_id) = consumed;
-            if !form.client_id.is_empty() && form.client_id != client_id {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client",
-                    "client_id mismatch",
-                );
-            }
-            if !form.redirect_uri.is_empty() && form.redirect_uri != redirect_uri {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_grant",
-                    "redirect_uri mismatch",
-                );
-            }
-            if !verify_pkce_s256(&form.code_verifier, &challenge) {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_grant",
-                    "PKCE verification failed",
-                );
-            }
+            let family_id = match consumed {
+                AuthCodeConsumeResult::Consumed { family_id } => family_id,
+                AuthCodeConsumeResult::InvalidOrExpired => {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "authorization code is invalid or expired",
+                    )
+                }
+                AuthCodeConsumeResult::ClientMismatch => {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_client",
+                        "client_id mismatch",
+                    )
+                }
+                AuthCodeConsumeResult::RedirectMismatch => {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "redirect_uri mismatch",
+                    )
+                }
+                AuthCodeConsumeResult::PkceFailed => {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_grant",
+                        "PKCE verification failed",
+                    )
+                }
+            };
             match state.manager.store().issue_tokens(&family_id) {
                 Ok((access, refresh)) => token_payload(&access, &refresh),
                 Err(e) => json_err(

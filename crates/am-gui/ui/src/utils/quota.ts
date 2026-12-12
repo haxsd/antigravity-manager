@@ -136,7 +136,7 @@ export function isAccountQuotaStale(
   acc: BackendAccount | null | undefined,
   maxAgeMs: number = 5 * 60 * 1000
 ): boolean {
-  if (!acc?.id || !acc.token?.refresh_token) return false;
+  if (!acc?.id || !acc.token?.has_refresh_token) return false;
   if (!acc.quota) return true;
   const now = Date.now();
   const lastUpdatedMs = (acc.quota.last_updated || 0) * 1000;

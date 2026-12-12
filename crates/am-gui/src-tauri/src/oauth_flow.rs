@@ -1,5 +1,5 @@
 use am_core::auth::OAuthClient;
-use am_core::types::Account;
+use am_core::types::AccountView;
 use am_core::AntigravityManager;
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Url};
@@ -305,7 +305,7 @@ async fn finish_flow_with_manager(
     open_browser: bool,
     app_handle: Option<tauri::AppHandle>,
     oauth_client_key: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let auth_url = ensure_oauth_flow_prepared(app_handle, oauth_client_key).await?;
 
     if open_browser {
@@ -343,6 +343,7 @@ async fn finish_flow_with_manager(
     manager
         .complete_oauth_code_exchange(&code, &redirect_uri, Some(&client_key))
         .await
+        .map(AccountView::from)
         .map_err(|e| e.to_string())
 }
 
@@ -350,14 +351,14 @@ pub async fn start_oauth_login(
     app_handle: tauri::AppHandle,
     manager: &AntigravityManager,
     oauth_client_key: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     finish_flow_with_manager(manager, true, Some(app_handle), oauth_client_key).await
 }
 
 pub async fn complete_oauth_login(
     app_handle: tauri::AppHandle,
     manager: &AntigravityManager,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     finish_flow_with_manager(manager, false, Some(app_handle), None).await
 }
 
@@ -435,7 +436,7 @@ pub async fn submit_oauth_code(
     manager: &AntigravityManager,
     code_input: String,
     state_input: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let (code, extracted_state) = parse_manual_oauth_input(&code_input)?;
     let effective_state = state_input
         .filter(|s| !s.trim().is_empty())
@@ -475,7 +476,7 @@ pub async fn submit_oauth_code(
     let _ = code_tx.try_send(Ok(code));
     cancel_oauth_flow();
 
-    Ok(account)
+    Ok(AccountView::from(account))
 }
 
 #[cfg(test)]

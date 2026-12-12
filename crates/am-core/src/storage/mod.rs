@@ -3,6 +3,7 @@ pub mod backup;
 use crate::types::{Account, AccountSummary};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -253,48 +254,108 @@ impl StorageManager {
         Ok(Some(account))
     }
 
-    /// 通过 ID 或 Email 模糊/精确查找账号
+    /// 通过 ID 或 Email 精确查找，或按 ID 前缀唯一匹配（多命中时报错，禁止静默取首个）
     pub fn find_account(&self, query: &str) -> Result<Option<Account>> {
-        // 1. 先按精确 ID
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(None);
+        }
+
+        // 1. 精确 ID
         if let Some(acc) = self.get_account(query)? {
             return Ok(Some(acc));
         }
 
-        // 2. 按索引查找 (ID、Email、前缀)
-        let summaries = self.list_account_summaries()?;
-        for s in summaries {
-            if s.id == query || s.email.eq_ignore_ascii_case(query) || s.id.starts_with(query) {
-                if let Ok(Some(acc)) = self.get_account(&s.id) {
-                    return Ok(Some(acc));
-                }
-            }
+        // 2. 收集全部候选：精确邮箱 + ID 前缀（索引 + 兜底实体文件，按 ID 去重）
+        let mut candidates: Vec<(String, String)> = Vec::new(); // (id, email)
+        let mut seen_ids: HashSet<String> = HashSet::new();
+
+        for s in self.list_account_summaries()? {
+            Self::push_candidate(&mut candidates, &mut seen_ids, s.id, s.email);
         }
 
-        // 3. 兜底扫描 accounts 目录下全量实体文件 (兼容未在 index 中的账号)
+        // 3. 兜底扫描 accounts 目录（兼容未在索引中的账号）
         let accounts_dir = self.base_dir.join("accounts");
         if accounts_dir.exists() {
-            if let Ok(entries) = fs::read_dir(accounts_dir) {
+            if let Ok(entries) = fs::read_dir(&accounts_dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                        if let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            if file_stem == query || file_stem.starts_with(query) {
-                                if let Ok(Some(acc)) = self.get_account(file_stem) {
-                                    return Ok(Some(acc));
-                                }
-                            }
-                            if let Ok(Some(acc)) = self.get_account(file_stem) {
-                                if acc.email.eq_ignore_ascii_case(query) {
-                                    return Ok(Some(acc));
-                                }
-                            }
-                        }
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    // 未索引的旧账号仍需支持按 ID / 邮箱查找
+                    if seen_ids.contains(file_stem) {
+                        continue;
+                    }
+                    if let Ok(Some(acc)) = self.get_account(file_stem) {
+                        Self::push_candidate(
+                            &mut candidates,
+                            &mut seen_ids,
+                            acc.id.clone(),
+                            acc.email.clone(),
+                        );
                     }
                 }
             }
         }
 
-        Ok(None)
+        // 4. 精确邮箱匹配优先；多条命中视为歧义
+        let email_matches: Vec<String> = candidates
+            .iter()
+            .filter(|(_, email)| email.eq_ignore_ascii_case(query))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if email_matches.len() > 1 {
+            anyhow::bail!(
+                "Ambiguous account query '{}' matched {} accounts sharing that email: {}",
+                query,
+                email_matches.len(),
+                Self::preview_ids(&email_matches)
+            );
+        }
+        if let Some(id) = email_matches.first() {
+            return self.get_account(id);
+        }
+
+        // 5. ID 前缀匹配：0 → None，1 → 命中，多命中 → 报错
+        let mut prefix_matches: Vec<String> = candidates
+            .iter()
+            .filter(|(id, _)| id.starts_with(query))
+            .map(|(id, _)| id.clone())
+            .collect();
+        prefix_matches.sort();
+        match prefix_matches.len() {
+            0 => Ok(None),
+            1 => self.get_account(&prefix_matches[0]),
+            n => anyhow::bail!(
+                "Ambiguous account query '{}' matched {} accounts: {}",
+                query,
+                n,
+                Self::preview_ids(&prefix_matches)
+            ),
+        }
+    }
+
+    fn push_candidate(
+        candidates: &mut Vec<(String, String)>,
+        seen_ids: &mut HashSet<String>,
+        id: String,
+        email: String,
+    ) {
+        if seen_ids.insert(id.clone()) {
+            candidates.push((id, email));
+        }
+    }
+
+    fn preview_ids(ids: &[String]) -> String {
+        let mut preview: Vec<String> = ids.iter().take(5).map(|id| format!("{id}…")).collect();
+        if ids.len() > 5 {
+            preview.push(format!("...共 {} 个", ids.len()));
+        }
+        preview.join(", ")
     }
 
     /// 保存单个账号并原子更新 accounts.json 索引（保留主分支扩展字段并确保完全兼容）
@@ -344,35 +405,58 @@ impl StorageManager {
             new_val
         };
         let content = serde_json::to_string_pretty(&merged_val)?;
+        let previous_content = account_path
+            .exists()
+            .then(|| fs::read_to_string(&account_path).ok())
+            .flatten();
         atomic_write_secure(&account_path, &content)?;
 
-        // 2. 更新 index 文件
-        let index_path = self.index_path();
-        let mut index = self.read_index()?;
-        if index.version.is_empty() {
-            index.version = default_index_version();
+        // 2. 更新 index 文件（失败时回滚实体文件，避免「隐藏账号 / 孤儿实体」）
+        let index_result = (|| -> Result<()> {
+            let index_path = self.index_path();
+            let mut index = self.read_index()?;
+            if index.version.is_empty() {
+                index.version = default_index_version();
+            }
+
+            let now = chrono::Utc::now().timestamp();
+            let summary = AccountSummary {
+                id: account.id.clone(),
+                email: account.email.clone(),
+                name: account.name.clone(),
+                priority: account.priority,
+                disabled: account.disabled,
+                tags: account.tags.clone(),
+                created_at: Some(account.created_at.unwrap_or(now)),
+                last_used: Some(account.last_used.unwrap_or(now)),
+            };
+
+            if let Some(pos) = index.accounts.iter().position(|a| a.id == account.id) {
+                index.accounts[pos] = summary;
+            } else {
+                index.accounts.push(summary);
+            }
+
+            let index_content = serde_json::to_string_pretty(&index)?;
+            atomic_write_secure(&index_path, &index_content)?;
+            Ok(())
+        })();
+
+        if let Err(err) = index_result {
+            // 回滚实体文件：新建账号则删除，已有账号则尽力恢复原内容
+            match previous_content {
+                Some(previous) => {
+                    let _ = atomic_write_secure(&account_path, &previous);
+                }
+                None => {
+                    let _ = fs::remove_file(&account_path);
+                }
+            }
+            return Err(err.context(format!(
+                "accounts.json 索引更新失败，已回滚账号 {} 的实体文件",
+                account.id
+            )));
         }
-
-        let now = chrono::Utc::now().timestamp();
-        let summary = AccountSummary {
-            id: account.id.clone(),
-            email: account.email.clone(),
-            name: account.name.clone(),
-            priority: account.priority,
-            disabled: account.disabled,
-            tags: account.tags.clone(),
-            created_at: Some(account.created_at.unwrap_or(now)),
-            last_used: Some(account.last_used.unwrap_or(now)),
-        };
-
-        if let Some(pos) = index.accounts.iter().position(|a| a.id == account.id) {
-            index.accounts[pos] = summary;
-        } else {
-            index.accounts.push(summary);
-        }
-
-        let index_content = serde_json::to_string_pretty(&index)?;
-        atomic_write_secure(&index_path, &index_content)?;
         Ok(())
     }
 
@@ -422,7 +506,18 @@ impl StorageManager {
         let account_path = self.account_file_path(id);
         let existed = account_path.exists();
         if existed {
-            let _ = fs::remove_file(account_path);
+            // Windows 文件锁 / 权限不足 / 杀毒软件占用时必须终止，绝不能留下含 Refresh Token 的孤儿实体
+            match fs::remove_file(&account_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "Failed to delete account file {:?}: {}（账号未从索引中移除，请关闭占用进程后重试）",
+                        account_path,
+                        e
+                    ));
+                }
+            }
         }
 
         let index_path = self.index_path();
@@ -610,6 +705,78 @@ mod tests {
             let dir_mode = fs::metadata(&tmp_dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o700);
         }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn find_account_matches_exact_email_unique_prefix_and_rejects_ambiguity() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("am-storage-find-{}", uuid::Uuid::new_v4()));
+        let storage = StorageManager::with_dir(tmp_dir.clone()).unwrap();
+
+        let acc_a = sample_account("alpha-0001", "alpha@example.com");
+        let acc_b = sample_account("beta-0002", "beta@example.com");
+        let acc_dupe_1 = sample_account("gamma-0003", "dupe@example.com");
+        let acc_dupe_2 = sample_account("gamma-0004", "dupe@example.com");
+        for acc in [&acc_a, &acc_b, &acc_dupe_1, &acc_dupe_2] {
+            storage.save_account(acc).unwrap();
+        }
+
+        // 精确 ID
+        assert_eq!(
+            storage.find_account("alpha-0001").unwrap().unwrap().email,
+            "alpha@example.com"
+        );
+        // 精确邮箱
+        assert_eq!(
+            storage
+                .find_account("beta@example.com")
+                .unwrap()
+                .unwrap()
+                .id,
+            "beta-0002"
+        );
+        // 唯一前缀
+        assert_eq!(
+            storage.find_account("alpha-").unwrap().unwrap().id,
+            "alpha-0001"
+        );
+        // 多前缀命中 → 报错而非静默取首个
+        let err = storage.find_account("gamma-").unwrap_err().to_string();
+        assert!(err.contains("Ambiguous"), "实际错误: {err}");
+        // 同一邮箱多个账号 → 报错
+        let err = storage
+            .find_account("dupe@example.com")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Ambiguous"), "实际错误: {err}");
+        // 零匹配
+        assert!(storage.find_account("zzz-none").unwrap().is_none());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn delete_account_removes_entity_file_and_index_entry() {
+        let tmp_dir = std::env::temp_dir().join(format!("am-storage-del-{}", uuid::Uuid::new_v4()));
+        let storage = StorageManager::with_dir(tmp_dir.clone()).unwrap();
+        let acc = sample_account("delta-0005", "delta@example.com");
+        storage.save_account(&acc).unwrap();
+        let path = tmp_dir.join("accounts").join("delta-0005.json");
+        assert!(path.exists());
+
+        storage.delete_account("delta-0005").unwrap();
+        assert!(!path.exists(), "删除后实体文件必须消失");
+        assert!(storage.get_account("delta-0005").unwrap().is_none());
+        assert!(storage
+            .list_account_summaries()
+            .unwrap()
+            .iter()
+            .all(|s| s.id != "delta-0005"));
+
+        // 不存在账号的删除不报错（保持幂等）
+        storage.delete_account("delta-0005").unwrap();
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

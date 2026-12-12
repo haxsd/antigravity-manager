@@ -9,7 +9,7 @@ mod windows_autostart;
 use am_core::config::{AppConfig, UiStateConfig};
 use am_core::stats::{self, LocalUsageReport, MasterAnalyticsReport, UsageRange};
 use am_core::storage::backup::ImportReport;
-use am_core::types::{Account, ActiveHostStatus, QuotaSummary};
+use am_core::types::{AccountView, ActiveHostStatus, QuotaSummary};
 use am_core::{AntigravityManager, SystemInfo};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
@@ -64,11 +64,14 @@ async fn get_active_hosts(
 }
 
 #[tauri::command]
-async fn get_accounts(state: tauri::State<'_, AntigravityManager>) -> Result<Vec<Account>, String> {
+async fn get_accounts(
+    state: tauri::State<'_, AntigravityManager>,
+) -> Result<Vec<AccountView>, String> {
     let manager = state.inner().clone();
     tokio::task::spawn_blocking(move || manager.list_full_accounts())
         .await
         .map_err(|e| format!("Task join error: {}", e))?
+        .map(|accounts| accounts.into_iter().map(AccountView::from).collect())
         .map_err(|e| e.to_string())
 }
 
@@ -78,15 +81,18 @@ async fn switch_account(
     state: tauri::State<'_, AntigravityManager>,
     account: String,
     restart: Option<bool>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let should_restart = restart.unwrap_or(false);
+    let progress_app = app.clone();
     let switched = state
-        .switch_account_with_refresh(&account, should_restart)
+        .switch_account_with_refresh_progress(&account, should_restart, move |event| {
+            let _ = progress_app.emit("switch://progress", event);
+        })
         .await
         .map_err(|e| e.to_string())?;
 
     let _ = app.emit("tray://accounts-changed", ());
-    Ok(switched)
+    Ok(AccountView::from(switched))
 }
 
 #[tauri::command]
@@ -96,7 +102,7 @@ async fn smart_pick_account(
     strategy: Option<String>,
     prefer: Option<String>,
     tag: Option<String>,
-) -> Result<Option<Account>, String> {
+) -> Result<Option<AccountView>, String> {
     let res = state
         .smart_switch_with_refresh(strategy.as_deref(), prefer.as_deref(), tag, false)
         .await
@@ -104,7 +110,7 @@ async fn smart_pick_account(
     if res.is_some() {
         let _ = app.emit("tray://accounts-changed", ());
     }
-    Ok(res)
+    Ok(res.map(AccountView::from))
 }
 
 #[tauri::command]
@@ -172,9 +178,10 @@ fn set_account_tags(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
     tags: Vec<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     state
         .set_account_tags(&account_id, &tags)
+        .map(AccountView::from)
         .map_err(|e| e.to_string())
 }
 
@@ -185,13 +192,13 @@ async fn add_account_by_token(
     refresh_token: String,
     tags: Vec<String>,
     oauth_client_key: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let acc = state
         .add_account_by_token_with_client(&refresh_token, tags, oauth_client_key.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     let _ = app.emit("tray://accounts-changed", ());
-    Ok(acc)
+    Ok(AccountView::from(acc))
 }
 
 #[tauri::command]
@@ -207,7 +214,7 @@ async fn start_oauth_login(
     app: tauri::AppHandle,
     state_mgr: tauri::State<'_, AntigravityManager>,
     oauth_client_key: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let acc =
         oauth_flow::start_oauth_login(app.clone(), state_mgr.inner(), oauth_client_key).await?;
     let _ = app.emit("tray://accounts-changed", ());
@@ -218,7 +225,7 @@ async fn start_oauth_login(
 async fn complete_oauth_login(
     app: tauri::AppHandle,
     state_mgr: tauri::State<'_, AntigravityManager>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let acc = oauth_flow::complete_oauth_login(app.clone(), state_mgr.inner()).await?;
     let _ = app.emit("tray://accounts-changed", ());
     Ok(acc)
@@ -236,7 +243,7 @@ async fn submit_oauth_code(
     state_mgr: tauri::State<'_, AntigravityManager>,
     code: String,
     state: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let acc = oauth_flow::submit_oauth_code(state_mgr.inner(), code, state).await?;
     let _ = app.emit("tray://accounts-changed", ());
     Ok(acc)
@@ -246,13 +253,13 @@ async fn submit_oauth_code(
 async fn import_from_local_db(
     app: tauri::AppHandle,
     state_mgr: tauri::State<'_, AntigravityManager>,
-) -> Result<Vec<Account>, String> {
+) -> Result<Vec<AccountView>, String> {
     let accounts = state_mgr
         .import_accounts_from_local_db()
         .await
         .map_err(|e| e.to_string())?;
     let _ = app.emit("tray://accounts-changed", ());
-    Ok(accounts)
+    Ok(accounts.into_iter().map(AccountView::from).collect())
 }
 
 #[tauri::command]
@@ -260,22 +267,23 @@ async fn import_from_custom_db(
     app: tauri::AppHandle,
     state_mgr: tauri::State<'_, AntigravityManager>,
     db_path: String,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     let acc = state_mgr
         .import_account_from_custom_db(std::path::Path::new(&db_path))
         .await
         .map_err(|e| e.to_string())?;
     let _ = app.emit("tray://accounts-changed", ());
-    Ok(acc)
+    Ok(AccountView::from(acc))
 }
 
 #[tauri::command]
 fn regenerate_device_profile(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     state
         .regenerate_device_profile(&account_id)
+        .map(AccountView::from)
         .map_err(|e| e.to_string())
 }
 
@@ -283,9 +291,10 @@ fn regenerate_device_profile(
 fn clear_account_forbidden(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     state
         .clear_account_forbidden(&account_id)
+        .map(AccountView::from)
         .map_err(|e| e.to_string())
 }
 
@@ -294,9 +303,10 @@ fn disable_account(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
     reason: Option<String>,
-) -> Result<Account, String> {
+) -> Result<AccountView, String> {
     state
         .disable_account(&account_id, reason.as_deref())
+        .map(AccountView::from)
         .map_err(|e| e.to_string())
 }
 
@@ -304,8 +314,11 @@ fn disable_account(
 fn enable_account(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
-) -> Result<Account, String> {
-    state.enable_account(&account_id).map_err(|e| e.to_string())
+) -> Result<AccountView, String> {
+    state
+        .enable_account(&account_id)
+        .map(AccountView::from)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -349,6 +362,7 @@ fn save_app_config(
     let saved = AppConfig::update(|existing| {
         // 桥接页签由独立命令管理，不随通用设置表单提交而被清空
         let preserved_bridge = existing.bridge.clone();
+        let preserved_extra = existing.extra.clone();
         let preserved_ui = if config.ui_state.is_empty() && !existing.ui_state.is_empty() {
             existing.ui_state.clone()
         } else {
@@ -367,6 +381,7 @@ fn save_app_config(
 
         *existing = config;
         existing.bridge = preserved_bridge;
+        existing.extra = preserved_extra;
         existing.ui_state = preserved_ui;
         existing.update.last_check_time = preserved_last_check;
         existing.update.skipped_version = preserved_skipped;
@@ -693,7 +708,7 @@ pub fn run() {
             if bridge_cfg.enabled && bridge_cfg.auto_start_with_app {
                 let mgr = bridge_for_setup.clone();
                 tauri::async_runtime::spawn(async move {
-                    match mgr.start().await {
+                    match mgr.apply_saved_config(bridge_cfg.clone()).await {
                         Ok(_) => {
                             if bridge_cfg.auto_tunnel_funnel {
                                 match am_bridge::tunnel::enable_funnel(bridge_cfg.port).await {

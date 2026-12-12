@@ -581,6 +581,113 @@ async fn oauth_metadata_and_pkce_flow() {
 }
 
 #[tokio::test]
+async fn wrong_pkce_verifier_does_not_burn_auth_code() {
+    let fx = setup("standard");
+    let verifier = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJK";
+    let (client_id, redirect_uri, auth_code) =
+        register_and_authorize(&fx, "no-burn", verifier).await;
+
+    // 1. 错误 verifier → 400，且不得烧掉授权码
+    let resp = token_request(
+        &fx,
+        format!(
+            "grant_type=authorization_code&code={auth_code}&code_verifier=totally-wrong\
+             &client_id={client_id}&redirect_uri={redirect_uri}"
+        ),
+        false,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"], "invalid_grant");
+
+    // 2. 同一授权码 + 正确 verifier → 成功
+    let resp = token_request(
+        &fx,
+        format!(
+            "grant_type=authorization_code&code={auth_code}&code_verifier={verifier}\
+             &client_id={client_id}&redirect_uri={redirect_uri}"
+        ),
+        false,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "错误 verifier 不应消费授权码"
+    );
+    let tok = body_json(resp).await;
+    assert_eq!(tok["token_type"], "Bearer");
+    assert!(!tok["access_token"].as_str().unwrap().is_empty());
+
+    // 3. 重放同一授权码 → 已被消费
+    let resp = token_request(
+        &fx,
+        format!(
+            "grant_type=authorization_code&code={auth_code}&code_verifier={verifier}\
+             &client_id={client_id}&redirect_uri={redirect_uri}"
+        ),
+        false,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "授权码只能用一次");
+}
+
+#[tokio::test]
+async fn oauth_register_validates_inputs_and_rate_limits() {
+    let fx = setup("standard");
+    let state = ApiState::new(fx.manager.clone());
+
+    let register = |name: String, uris: Vec<String>| {
+        let app = am_bridge::build_router(state.clone());
+        async move {
+            app.oneshot(
+                req(Method::POST, "/oauth/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"client_name": name, "redirect_uris": uris}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    // 超长 client_name → 400
+    let resp = register("x".repeat(129), vec!["https://a/cb".to_string()]).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 伪回环域名 → 400
+    let resp = register(
+        "evil".to_string(),
+        vec!["http://localhost.evil.com/cb".to_string()],
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "localhost.evil.com 不是回环地址"
+    );
+
+    // 真实回环允许
+    let resp = register(
+        "local".to_string(),
+        vec!["http://localhost:1455/cb".to_string()],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // 连续注册达到阈值后触发 429
+    let mut last = StatusCode::CREATED;
+    for i in 0..20 {
+        last = register(format!("c{i}"), vec![format!("https://a{i}/cb")])
+            .await
+            .status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS, "超过 20 次/分钟应限流");
+}
+
+#[tokio::test]
 async fn mcp_requires_bearer_and_serves_tools() {
     let fx = setup("standard");
     let state = ApiState::new(fx.manager.clone());

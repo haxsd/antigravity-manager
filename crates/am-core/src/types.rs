@@ -156,6 +156,136 @@ impl Account {
     }
 }
 
+/// 脱敏令牌视图：仅暴露非凭据元数据，**绝不包含** `access_token` / `refresh_token` / `id_token`
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TokenView {
+    /// 是否已保存 refresh token（前端只用来判断可否静默刷新/导出，不接触明文）
+    #[serde(default)]
+    pub has_refresh_token: bool,
+    #[serde(default, serialize_with = "serialize_expires_in")]
+    pub expires_in: Option<i64>,
+    #[serde(default, serialize_with = "serialize_token_type")]
+    pub token_type: Option<String>,
+    #[serde(default, serialize_with = "serialize_i64_or_zero")]
+    pub expiry_timestamp: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_key: Option<String>,
+    #[serde(default, serialize_with = "serialize_bool_or_false")]
+    pub is_gcp_tos: Option<bool>,
+}
+
+impl From<&TokenInfo> for TokenView {
+    fn from(token: &TokenInfo) -> Self {
+        Self {
+            has_refresh_token: !token.refresh_token.trim().is_empty(),
+            expires_in: token.expires_in,
+            token_type: token.token_type.clone(),
+            expiry_timestamp: token.expiry_timestamp,
+            project_id: token.project_id.clone(),
+            oauth_client_key: token.oauth_client_key.clone(),
+            is_gcp_tos: token.is_gcp_tos,
+        }
+    }
+}
+
+/// 前端渲染用的脱敏账号视图（Tauri 命令统一返回该结构，避免长期凭据泄露到 WebView）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountView {
+    pub id: String,
+    pub email: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, serialize_with = "serialize_priority")]
+    pub priority: Option<i32>,
+    pub token: TokenView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_profile: Option<DeviceProfile>,
+    #[serde(default)]
+    pub quota: Option<QuotaSummary>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_at: Option<i64>,
+    #[serde(default)]
+    pub banned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_code: Option<String>,
+    #[serde(default)]
+    pub proxy_disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_disabled_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_disabled_at: Option<i64>,
+    #[serde(default)]
+    pub manual_proxy_disabled: bool,
+    #[serde(default)]
+    pub validation_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_blocked_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ban_appeal_url: Option<String>,
+    #[serde(default, serialize_with = "serialize_i64_or_zero")]
+    pub created_at: Option<i64>,
+    #[serde(default, serialize_with = "serialize_i64_or_zero")]
+    pub last_used: Option<i64>,
+}
+
+impl From<Account> for AccountView {
+    fn from(account: Account) -> Self {
+        Self::from_account_ref(&account)
+    }
+}
+
+impl From<&Account> for AccountView {
+    fn from(account: &Account) -> Self {
+        Self::from_account_ref(account)
+    }
+}
+
+impl AccountView {
+    fn from_account_ref(account: &Account) -> Self {
+        Self {
+            id: account.id.clone(),
+            email: account.email.clone(),
+            name: account.name.clone(),
+            priority: account.priority,
+            token: TokenView::from(&account.token),
+            device_profile: account.device_profile.clone(),
+            quota: account.quota.clone(),
+            tags: account.tags.clone(),
+            disabled: account.disabled,
+            disabled_reason: account.disabled_reason.clone(),
+            disabled_at: account.disabled_at,
+            banned: account.banned,
+            banned_reason: account.banned_reason.clone(),
+            banned_at: account.banned_at,
+            banned_code: account.banned_code.clone(),
+            proxy_disabled: account.proxy_disabled,
+            proxy_disabled_reason: account.proxy_disabled_reason.clone(),
+            proxy_disabled_at: account.proxy_disabled_at,
+            manual_proxy_disabled: account.manual_proxy_disabled,
+            validation_blocked: account.validation_blocked,
+            validation_blocked_until: account.validation_blocked_until,
+            validation_url: account.validation_url.clone(),
+            ban_appeal_url: account.ban_appeal_url.clone(),
+            created_at: account.created_at,
+            last_used: account.last_used,
+        }
+    }
+}
+
 /// 账号索引摘要 (存储在 accounts.json)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountSummary {
@@ -416,6 +546,52 @@ mod tests {
             created_at: None,
             last_used: None,
         }
+    }
+
+    #[test]
+    fn account_view_never_serializes_long_lived_credentials() {
+        let mut acc = sample_account();
+        acc.token = TokenInfo {
+            access_token: "ya29.ACCESS-SECRET".to_string(),
+            refresh_token: "1//REFRESH-SECRET".to_string(),
+            id_token: Some("ID-SECRET".to_string()),
+            ..Default::default()
+        };
+
+        let json = serde_json::to_string(&AccountView::from(&acc)).unwrap();
+        assert!(
+            !json.contains("ACCESS-SECRET"),
+            "access token leaked: {json}"
+        );
+        assert!(
+            !json.contains("REFRESH-SECRET"),
+            "refresh token leaked: {json}"
+        );
+        assert!(!json.contains("ID-SECRET"), "id token leaked: {json}");
+        // 只允许布尔信号字段，不允许任何长期凭据字段名
+        assert!(
+            !json.contains("\"refresh_token\""),
+            "refresh_token field leaked: {json}"
+        );
+        assert!(
+            !json.contains("\"access_token\""),
+            "access_token field leaked: {json}"
+        );
+        assert!(
+            !json.contains("\"id_token\""),
+            "id_token field leaked: {json}"
+        );
+
+        let view: AccountView = serde_json::from_str(&json).unwrap();
+        assert!(view.token.has_refresh_token);
+        assert_eq!(view.email, acc.email);
+    }
+
+    #[test]
+    fn account_view_marks_missing_refresh_token() {
+        let acc = sample_account();
+        let view = AccountView::from(acc);
+        assert!(!view.token.has_refresh_token);
     }
 
     #[test]

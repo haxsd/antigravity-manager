@@ -111,6 +111,9 @@ impl CoreDaemonService {
         storage: &StorageManager,
         oauth: &OAuthClient,
     ) -> Result<bool> {
+        // 同一账号的 token 刷新必须串行，避免 GUI 切号 / 后台轮询并发覆写凭据
+        let refresh_lock = crate::account_refresh_lock(&account.id);
+        let _refresh_guard = refresh_lock.lock().await;
         let now = chrono::Utc::now().timestamp();
         let expiry = account.token.expiry_timestamp.unwrap_or(0);
 
@@ -237,31 +240,59 @@ impl CoreDaemonService {
                     Arc::clone(&self.oauth),
                     Arc::clone(&self.quota_client),
                 );
-                if let Some(mut next_account) = manager.pick_best_account(filter)? {
-                    if next_account.id != current_account.id {
-                        info!("Auto-switching client to {}", next_account.email);
-                        let _ =
-                            Self::ensure_valid_token(&mut next_account, &self.storage, &self.oauth)
-                                .await;
-                        let acc_clone = next_account.clone();
-                        tokio::task::spawn_blocking(move || {
-                            SwitchEngine::switch(&acc_clone, false)
-                        })
-                        .await
-                        .map_err(|e| anyhow::anyhow!("Switch join error: {}", e))??;
-                        SwitchEngine::invalidate_active_hosts_cache();
-                        let _ = self.storage.set_active_account_id("app", &next_account.id);
-                        self.clear_rate_limited(&current_account.email);
-
-                        if cfg.desktop_notification {
-                            let body = if is_rate_limited && !is_exhausted {
-                                format!("客户端触发 429 限流，已自动切至 {}", next_account.email)
-                            } else {
-                                format!("客户端额度耗尽，已自动切至 {}", next_account.email)
-                            };
-                            Self::send_desktop_notification("Antigravity 自动切号", &body);
+                // 候选失败后淘汰并继续尝试下一候选，避免切到无法刷新令牌的账号
+                let mut switched_account: Option<Account> = None;
+                let mut candidate_errors: Vec<String> = Vec::new();
+                for mut candidate in manager.pick_ranked_accounts(filter)? {
+                    if candidate.id == current_account.id {
+                        continue;
+                    }
+                    let candidate_email = candidate.email.clone();
+                    match Self::ensure_valid_token(&mut candidate, &self.storage, &self.oauth).await
+                    {
+                        Ok(_) => {
+                            info!("Auto-switching client to {}", candidate_email);
+                            match manager.switch_account(&candidate.id, false) {
+                                Ok(switched) => {
+                                    switched_account = Some(switched);
+                                    break;
+                                }
+                                Err(e) => {
+                                    warn!(
+                                        "Auto-switch to {} failed, trying next candidate: {}",
+                                        candidate_email, e
+                                    );
+                                    candidate_errors.push(format!("{candidate_email}: {e}"));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Skipping candidate {} (token refresh failed): {}",
+                                candidate_email, e
+                            );
+                            candidate_errors
+                                .push(format!("{candidate_email}: refresh failed ({e})"));
                         }
                     }
+                }
+
+                if let Some(next_account) = switched_account {
+                    self.clear_rate_limited(&current_account.email);
+
+                    if cfg.desktop_notification {
+                        let body = if is_rate_limited && !is_exhausted {
+                            format!("客户端触发 429 限流，已自动切至 {}", next_account.email)
+                        } else {
+                            format!("客户端额度耗尽，已自动切至 {}", next_account.email)
+                        };
+                        Self::send_desktop_notification("Antigravity 自动切号", &body);
+                    }
+                } else if !candidate_errors.is_empty() {
+                    warn!(
+                        "Auto-switch aborted: no usable replacement account ({})",
+                        candidate_errors.join("; ")
+                    );
                 }
             }
         }
