@@ -1,4 +1,6 @@
 use crate::types::{ProxyError, ProxyNode, ProxyProtocol, ProxySource, TargetApp};
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::path::PathBuf;
 
 /// 常见 VPN / 代理客户端进程名关键字（大小写不敏感）
@@ -373,7 +375,7 @@ fn detect_linux_system_proxies() -> Vec<ProxyNode> {
 /// 在 macOS 上生成零侵入、抗更新的外部 Wrapper `.app` 启动器（自动复用原版高清图标）
 #[cfg(target_os = "macos")]
 pub fn create_macos_wrapper_app(
-    target: TargetApp,
+    _target: TargetApp,
     proxy_http_url: &str,
     dest_dir: &Path,
 ) -> Result<PathBuf, ProxyError> {
@@ -460,7 +462,7 @@ pub fn create_macos_wrapper_app(
 
 /// 移除 macOS 桌面上的外部 Wrapper `.app` 启动器
 #[cfg(target_os = "macos")]
-pub fn remove_macos_wrapper_app(target: TargetApp, dest_dir: &Path) -> Result<bool, ProxyError> {
+pub fn remove_macos_wrapper_app(_target: TargetApp, dest_dir: &Path) -> Result<bool, ProxyError> {
     let app_name = "Antigravity (No-TUN).app";
     let bundle_dir = dest_dir.join(app_name);
     if bundle_dir.exists() {

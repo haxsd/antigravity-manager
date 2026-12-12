@@ -613,10 +613,11 @@ impl SwitchEngine {
 
     /// 跨平台优雅激活/唤起目标应用窗口至前台 (冷启动或前台聚焦，自动回收子进程防止 `<defunct>` 僵尸)
     pub(super) fn application_launcher(
-        _app_name: &'static str,
+        app_name: &'static str,
     ) -> Result<impl FnOnce() -> Result<()>> {
         #[cfg(windows)]
         let executable = {
+            let _ = app_name;
             let target = am_proxy::TargetApp::AntigravityApp;
             am_proxy::resolve_target_binary(target)?
         };
