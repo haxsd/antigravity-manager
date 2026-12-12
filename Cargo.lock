@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "am-bridge"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "am-core",
  "axum",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "am-cli"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "am-core",
  "anyhow",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "am-core"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "am-local-usage",
  "am-proxy",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "am-gui"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "am-bridge",
  "am-core",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "am-proxy"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",

@@ -5,6 +5,80 @@
 
 ---
 
+## v1.3.0 (2026-12-12)
+
+### 中文
+
+**安全底座：凭据不再进入渲染层**
+
+- 新增 `TokenView` / `AccountView` 脱敏 DTO：`access_token`、`refresh_token`、`id_token` 只保留在 Rust 侧，GUI 与前端只能看到 `has_refresh_token` 等布尔信号；导出依旧由后端直接生成备份内容。
+- `files_patch` 增加 `size + mtime + sha256` 指纹 CAS：预检后到写入前若文件被编辑器等外部进程改动即拒绝写入，避免远程补丁覆盖本地新内容。
+- 批量写入改为 `staging → 全量 CAS → 快照替换` 三阶段提交，任一文件失败逆序回滚并清理临时文件；同一路径在单次请求中重复出现直接报错，不再基于旧原文生成结果。
+- 存储防损：删除账号实体文件失败时不再继续修改索引；`save_account` 索引写入失败时恢复旧实体或清除新建孤儿文件；`find_account` 多命中一律报 `Ambiguous`，不再静默切到错误账号。
+- `config.json` 损坏时自动备份为 `config.json.corrupt.<时间戳>`；`AppConfig` 新增 `extra` 兼容层，保存设置不再丢失未知扩展字段。
+- OAuth 授权码改为「先校验 client、redirect_uri 与 PKCE，最后在事务中原子标记已用」：提交错误 verifier 不再烧掉合法客户端的授权码；`/oauth/register` 与 `/oauth/authorize` 增加时间窗口限流、字段长度与客户端总数上限，回环回调前缀严格校验，封堵 `http://localhost.evil.com` 这类绕过。
+
+**状态协调：切号全过程串行可观测**
+
+- 新增 `SwitchCoordinator`：进程内互斥 + 跨进程文件锁（含失效回收），GUI 手动切号、后台自动切号与 CLI 不再交错写 Keyring / SQLite / 凭据文件。
+- 切号对外抛出分阶段进度事件 `switch://progress`（刷新凭据、写入客户端、重启客户端、保存状态），前端可展示具体卡在哪一步。
+- 切号成功后的持久化失败不再被忽略，改为结构化上报，便于提示「客户端已切换但状态保存失败」。
+- 自动切号遇候选刷新失败直接淘汰并继续尝试下一候选，不再把不可用账号送进切换流程；Token 刷新按账号串行，避免并发刷新互相覆盖。
+- 新增 `BridgeRuntimeCoordinator`：`start` / `stop` / `update_config` 统一走操作锁与配置版本号，落盘失败会同时回滚运行态与内存配置。
+- 统一 `normalize_tags`：所有新增、导入、编辑路径共用 8 个标签、15 字符的限制。
+
+**配额真实性：未知就说未知**
+
+- 统计默认只扫描 Classic App 目录，已裁剪的 IDE / CLI 历史需显式设置 `AM_INCLUDE_LEGACY_HOST_STATS=1` 才参与统计。
+- 识别不出活跃账号时，用量归到 `unattributed`，不再回退到账号池首个账号，避免把用量错误归给真实账号。
+- 删除全部伪造配额（硬编码 `88%` / `45m` / `60%` / `3d` 与默认 `80`/`100`）：5h / 7d 改为从真实 `quota_groups` 提取，缺失时一律为空。
+- 仪表盘、账号卡片、Mini 悬浮窗的未知配额统一显示「待刷新」/`--`，池均余量只按已知值求均；粒子电池槽在未知时不点亮。
+- 切号失败不再伪造本地成功状态，改为展示真实错误；`Accounts` 与 `Settings` 的原生 `alert` / `confirm` / `prompt` 全部替换为自定义弹窗与提示条，并修掉「清理日志失败也提示已保存」的假成功。
+- 重生成设备指纹失败时不再伪造随机 ID；仪表盘过小字号统一提升，改善可读性。
+
+**代理、CI 与文档**
+
+- `am-proxy` 中继重写：循环读取完整 HTTP 头（上限 64 KiB）、严格解析状态行、剩余字节正确转发；新增 256 并发上限与握手 / 建连 / 空闲超时。
+- 实现上游 HTTP Basic 与 SOCKS5 RFC 1929 用户名密码认证，代理节点的认证字段不再是摆设。
+- CI 与 Release 改用 `npm ci` 保证可复现安装，`tauri-action` 固定到具体 commit；新增 Linux / macOS 跨平台 `cargo check` 与测试 job。
+- `docs/GUI_DESIGN.md` 顶部标注为「仅 Classic App 精简分叉」的历史设计稿。
+
+### English
+
+**Security foundation: credentials never reach the renderer**
+
+- New `TokenView` / `AccountView` DTOs: `access_token`, `refresh_token` and `id_token` stay in Rust; the GUI only sees booleans such as `has_refresh_token`. Backups are still produced by the backend.
+- `files_patch` now performs a `size + mtime + sha256` fingerprint CAS: if the file changes between pre-check and commit (for example saved in an editor), the write is rejected instead of silently overwriting local work.
+- Batch writes use a `staging → full CAS → snapshot replace` commit with reverse rollback and temp-file cleanup; the same path twice in one request is rejected.
+- Storage hardening: failure to delete an account file no longer leaves the index updated; a failed index write restores the previous entity file or removes the new orphan; `find_account` reports `Ambiguous` instead of silently choosing the first match.
+- A corrupt `config.json` is backed up as `config.json.corrupt.<ts>`, and `AppConfig` gained an `extra` compatibility layer so unknown fields survive settings saves.
+- OAuth authorization codes are now validated (client, redirect URI, PKCE) before being atomically consumed, so a wrong verifier cannot burn a legitimate client's code. `/oauth/register` and `/oauth/authorize` gained window-based rate limits, field-size and client-count caps, and strict loopback prefix checks that reject `http://localhost.evil.com`.
+
+**State coordination: serialized, observable switching**
+
+- New `SwitchCoordinator`: an in-process mutex plus a cross-process file lock (with stale reclaim), so manual GUI switches, background auto-switching and the CLI never interleave Keyring / SQLite / credential writes.
+- Switching emits staged progress events (`switch://progress`: refreshing token, writing credentials, restarting client, persisting state) for precise UI feedback.
+- Persistence failures after a successful switch are reported instead of ignored.
+- Auto-switching drops candidates whose token refresh fails and tries the next one; token refresh is serialized per account.
+- New `BridgeRuntimeCoordinator`: `start` / `stop` / `update_config` share an operation lock and config version, and a failed persist rolls back both runtime and in-memory config.
+- Unified `normalize_tags` (8 tags, 15 chars) across add, import and edit paths.
+
+**Honest quotas instead of fabricated numbers**
+
+- Stats scan only the Classic App directory by default; trimmed IDE / CLI history requires `AM_INCLUDE_LEGACY_HOST_STATS=1`.
+- Unresolvable active accounts are attributed to `unattributed` instead of falling back to the first account in the pool.
+- Removed every fabricated quota value (hard-coded `88%` / `45m` / `60%` / `3d` and the `80`/`100` defaults); 5h / 7d now come from real `quota_groups` and stay empty when absent.
+- Dashboard, account cards and the mini popover show "pending refresh" / `--` for unknown quotas, pool averages use only known values, and battery slots stay dark when unknown.
+- Failed switches no longer fake a local success; native `alert` / `confirm` / `prompt` in Accounts and Settings are replaced with in-app dialogs and toasts, and "prune logs" no longer reports success on failure.
+- Fingerprint regeneration no longer invents a random ID, and dashboard micro-typography was raised for readability.
+
+**Proxy, CI and docs**
+
+- `am-proxy` relay rewritten: full looped HTTP head reads (64 KiB cap), strict status-line parsing, correct remainder forwarding, 256-connection semaphore, and handshake / connect / idle timeouts.
+- Upstream HTTP Basic and SOCKS5 RFC 1929 username/password auth are implemented, so node credentials actually work.
+- CI and Release use `npm ci` for reproducible installs, `tauri-action` is pinned to a commit, and a Linux / macOS cross-platform check + test job was added.
+- `docs/GUI_DESIGN.md` is marked as a Classic-App-only historical design document.
+
 ## v1.2.0 (2026-12-12)
 
 ### 中文
