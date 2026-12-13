@@ -518,10 +518,39 @@ impl SwitchEngine {
         Self::wait_for_ide_language_server_respawn_excluding(timeout_secs, &[])
     }
 
-    /// 关闭经典版所有进程
+    /// 关闭经典版所有进程（含主进程展开的后代 language_server/helper 与直接匹配的经典版进程，去重后强杀）
     pub fn kill_classic_app() {
         let mut sys = System::new();
         Self::refresh_processes_minimal(&mut sys, false);
+
+        let mut pids_to_kill = std::collections::HashSet::new();
+        let roots = Self::get_classic_main_pids(&sys);
+        for pid_u32 in roots
+            .iter()
+            .copied()
+            .chain(Self::expand_descendants(&sys, &roots))
+        {
+            if let Some(process) = sys.process(sysinfo::Pid::from_u32(pid_u32)) {
+                let name = process.name().to_string_lossy().to_lowercase();
+                let exe = process
+                    .exe()
+                    .map(|p| p.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let cmd = process
+                    .cmd()
+                    .iter()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !Self::is_manager_or_tools_process(pid_u32, &name, &exe, &cmd)
+                    && (Self::is_classic_process(pid_u32, &name, &exe, &cmd)
+                        || Self::is_helper_process(&name, &cmd, &exe)
+                        || Self::is_language_server_process(&name, &exe, &cmd, false))
+                {
+                    pids_to_kill.insert(pid_u32);
+                }
+            }
+        }
 
         for (pid, process) in sys.processes() {
             let pid_u32 = pid.as_u32();
@@ -538,10 +567,28 @@ impl SwitchEngine {
                 .join(" ");
 
             if Self::is_classic_process(pid_u32, &name, &exe, &cmd) {
-                Self::force_kill_pid(pid_u32);
+                pids_to_kill.insert(pid_u32);
             }
         }
+
+        for pid_u32 in pids_to_kill {
+            Self::force_kill_pid(pid_u32);
+        }
         Self::invalidate_active_hosts_cache();
+    }
+
+    /// 轮询等待经典版所有进程完全退出（每 100ms 检查一次，避免旧进程回写或单实例锁冲突）
+    pub fn wait_for_classic_app_exit(timeout_secs: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            if !Self::is_classic_running() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// 关闭 IDE 所有进程

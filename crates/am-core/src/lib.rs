@@ -985,6 +985,10 @@ impl AntigravityManager {
             vec![
                 switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity"),
                 switcher::SwitchEngine::read_system_keyring_credential().and_then(|(rt, _)| rt),
+                switcher::SwitchEngine::read_legacy_system_keyring_credential()
+                    .and_then(|(rt, _)| rt),
+                switcher::SwitchEngine::read_unified_system_keyring_credential()
+                    .and_then(|(rt, _)| rt),
                 switcher::SwitchEngine::read_jetski_standalone_credential().and_then(|(rt, _)| rt),
             ]
         })

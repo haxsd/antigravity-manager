@@ -431,7 +431,7 @@ impl SwitchEngine {
     }
 
     /// 收集指定宿主的标准与自定义 `app_storage.json` 候选路径（无 OS 进程表扫描，轻量极速）
-    fn collect_standard_app_storage_paths(app_folder: &str) -> Vec<PathBuf> {
+    pub(super) fn collect_standard_app_storage_paths(app_folder: &str) -> Vec<PathBuf> {
         let mut candidate_paths = Vec::new();
 
         // 1) 用户在 Settings 中配置的自定义存储目录（如 .../User/globalStorage 或自定义 profile 根目录）
@@ -488,6 +488,41 @@ impl SwitchEngine {
         }
 
         candidate_paths
+    }
+
+    /// 收集 Classic App 应用数据根目录（标准/自定义目录 + 运行中进程的 --user-data-dir / Portable 目录，去重）
+    pub(super) fn collect_classic_app_data_dirs() -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+
+        for storage_path in Self::collect_standard_app_storage_paths("Antigravity") {
+            if let Some(parent) = storage_path.parent() {
+                let dir = parent.to_path_buf();
+                if visited.insert(dir.clone()) {
+                    dirs.push(dir);
+                }
+            }
+        }
+
+        let mut sys = System::new();
+        Self::refresh_processes_minimal(&mut sys, false);
+        for pid_u32 in Self::get_classic_main_pids(&sys) {
+            if let Some(process) = sys.process(sysinfo::Pid::from_u32(pid_u32)) {
+                if let Some(user_data_dir) = Self::extract_user_data_dir_from_cmd(process.cmd()) {
+                    if visited.insert(user_data_dir.clone()) {
+                        dirs.push(user_data_dir);
+                    }
+                }
+                if let Some(exe_parent) = process.exe().and_then(|p| p.parent()) {
+                    let portable_dir = exe_parent.join("data/user-data");
+                    if visited.insert(portable_dir.clone()) {
+                        dirs.push(portable_dir);
+                    }
+                }
+            }
+        }
+
+        dirs
     }
 
     fn read_email_from_app_storage_file(path: &Path) -> Option<String> {

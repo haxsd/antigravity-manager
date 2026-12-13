@@ -31,6 +31,19 @@ impl SwitchEngine {
         Ok(())
     }
 
+    /// 判定 Classic App 是否允许走热切号（仅杀 language_server）。
+    /// Antigravity 2.0+（Electron Hub 架构）热杀 language_server 会触发崩溃计数与跨端口状态不完整，
+    /// 导致模型列表/Orchestrator 设置异常，因此 2.0+ 与版本未知时统一走完整重启。
+    pub(super) fn should_use_hot_switch(force_restart: bool, short_version: Option<&str>) -> bool {
+        if force_restart {
+            return false;
+        }
+        match short_version {
+            Some(v) => crate::version::compare_version(v, "2.0.0") == std::cmp::Ordering::Less,
+            None => false,
+        }
+    }
+
     fn restart_host(
         host: &'static str,
         account: &crate::types::Account,
@@ -38,8 +51,18 @@ impl SwitchEngine {
         launch: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         stop();
-        std::thread::sleep(Duration::from_millis(500));
+        if Self::wait_for_classic_app_exit(5) {
+            // 额外缓冲 200ms 给 OS 释放 Electron lockfile 与文件句柄
+            std::thread::sleep(Duration::from_millis(200));
+        } else {
+            tracing::warn!(
+                "[Classic] Timed out waiting for {} processes to exit; proceeding with credential re-assert and relaunch.",
+                host
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
         let _ = Self::apply_host_credentials(host, account, false);
+        Self::ensure_file_credentials_flushed(account);
         Self::clean_stale_session_caches();
         launch()
     }
@@ -65,32 +88,18 @@ impl SwitchEngine {
         let running = Self::is_classic_running();
         let version_res = crate::version::get_antigravity_version();
 
-        let allow_hot_switch = if force_restart {
-            false
-        } else {
-            match version_res.as_ref() {
-                Ok(ver) => {
-                    if crate::version::compare_version(&ver.short_version, "2.34.0")
-                        != std::cmp::Ordering::Less
-                    {
-                        tracing::info!(
-                            "[Classic] Detected version {} >= 2.34.0; attempting non-intrusive hot switch with cache clean.",
-                            ver.short_version
-                        );
-                        true
-                    } else {
-                        true
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "[Classic] Version detection notice ({}): keeping hot switch enabled.",
-                        e
-                    );
-                    true
-                }
-            }
-        };
+        let allow_hot_switch = Self::should_use_hot_switch(
+            force_restart,
+            version_res.as_ref().ok().map(|v| v.short_version.as_str()),
+        );
+        if running && !allow_hot_switch {
+            tracing::info!(
+                "[Classic] Full restart selected for {} (version: {:?}, force_restart: {}) to ensure clean model list and settings initialization.",
+                account.email,
+                version_res.as_ref().ok().map(|v| v.short_version.as_str()),
+                force_restart
+            );
+        }
 
         if running && allow_hot_switch {
             // 热切换：仅终止属于经典版的 language_server 子进程
@@ -411,5 +420,150 @@ mod tests {
         assert!(!tmp_dir.join("antigravity/active_account.json").exists());
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn unified_session_reads_unified_slot_first_and_falls_back_to_legacy() {
+        let mock_both = |service: &str, account: &str| match (service, account) {
+            ("gemini", "antigravity-unified") => Some((
+                Some("rt-unified".to_string()),
+                Some("unified@gmail.com".to_string()),
+            )),
+            ("gemini", "antigravity") => Some((
+                Some("rt-legacy".to_string()),
+                Some("legacy@gmail.com".to_string()),
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            SwitchEngine::read_system_keyring_credential_with(true, mock_both),
+            Some((
+                Some("rt-unified".to_string()),
+                Some("unified@gmail.com".to_string())
+            ))
+        );
+
+        let mock_legacy_only = |service: &str, account: &str| match (service, account) {
+            ("gemini", "antigravity") => Some((
+                Some("rt-legacy".to_string()),
+                Some("legacy@gmail.com".to_string()),
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            SwitchEngine::read_system_keyring_credential_with(true, mock_legacy_only),
+            Some((
+                Some("rt-legacy".to_string()),
+                Some("legacy@gmail.com".to_string())
+            ))
+        );
+    }
+
+    #[test]
+    fn legacy_session_ignores_stale_unified_slot() {
+        let mock_both = |service: &str, account: &str| match (service, account) {
+            ("gemini", "antigravity-unified") => Some((
+                Some("rt-unified".to_string()),
+                Some("unified@gmail.com".to_string()),
+            )),
+            ("gemini", "antigravity") => Some((
+                Some("rt-legacy".to_string()),
+                Some("legacy@gmail.com".to_string()),
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            SwitchEngine::read_system_keyring_credential_with(false, mock_both),
+            Some((
+                Some("rt-legacy".to_string()),
+                Some("legacy@gmail.com".to_string())
+            ))
+        );
+
+        let mock_unified_only = |service: &str, account: &str| match (service, account) {
+            ("gemini", "antigravity-unified") => Some((
+                Some("rt-unified".to_string()),
+                Some("unified@gmail.com".to_string()),
+            )),
+            _ => None,
+        };
+        assert_eq!(
+            SwitchEngine::read_system_keyring_credential_with(false, mock_unified_only),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_credential_payload_handles_unified_payload_without_id_token() {
+        let unified_json = serde_json::json!({
+            "auth_method": "consumer",
+            "unified": true,
+            "writer_id": "writer-uuid-test",
+            "id_token_email": "unified@gmail.com",
+            "token": {
+                "access_token": "ya29.unified-access",
+                "refresh_token": "1//unified-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-13T10:00:00Z"
+            }
+        })
+        .to_string();
+
+        assert_eq!(
+            SwitchEngine::parse_credential_payload(&unified_json),
+            Some((
+                Some("1//unified-refresh".to_string()),
+                Some("unified@gmail.com".to_string())
+            ))
+        );
+    }
+
+    #[test]
+    fn clean_stale_session_caches_removes_unified_flag_app_scope_and_wildcard_auth_caches() {
+        let root = std::env::temp_dir().join(format!("am-core-cache-{}", uuid::Uuid::new_v4()));
+        let gemini_dir = root.join(".gemini");
+        let agy_dir = gemini_dir.join("antigravity");
+        let app_data_dir = root.join("AppData/Roaming/Antigravity");
+        fs::create_dir_all(&agy_dir).expect("create .gemini/antigravity");
+        fs::create_dir_all(&app_data_dir).expect("create AppData/Antigravity");
+
+        let unified_flag = SwitchEngine::unified_session_flag_path_in_dir(&gemini_dir);
+        let gemini_scope = gemini_dir.join("credential-user-scope");
+        let app_scope = app_data_dir.join("credential-user-scope");
+        let agy_auth_cache = agy_dir.join("needs-auth-cache.json");
+        let wildcard_auth_cache = app_data_dir.join("needs-auth-cache-u123.json");
+        let preserved_storage = app_data_dir.join("app_storage.json");
+
+        for f in [
+            &unified_flag,
+            &gemini_scope,
+            &app_scope,
+            &agy_auth_cache,
+            &wildcard_auth_cache,
+            &preserved_storage,
+        ] {
+            fs::write(f, "test").expect("write test fixture");
+        }
+
+        SwitchEngine::clean_stale_session_caches_in_dirs(&gemini_dir, &[app_data_dir.clone()]);
+
+        assert!(!unified_flag.exists());
+        assert!(!gemini_scope.exists());
+        assert!(!app_scope.exists());
+        assert!(!agy_auth_cache.exists());
+        assert!(!wildcard_auth_cache.exists());
+        assert!(preserved_storage.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hot_switch_disabled_for_v2_and_unknown_versions() {
+        assert!(!SwitchEngine::should_use_hot_switch(false, Some("2.40.0")));
+        assert!(!SwitchEngine::should_use_hot_switch(false, Some("2.34.0")));
+        assert!(!SwitchEngine::should_use_hot_switch(false, Some("2.0.0")));
+        assert!(!SwitchEngine::should_use_hot_switch(false, None));
+        assert!(!SwitchEngine::should_use_hot_switch(true, Some("1.16.5")));
+        assert!(SwitchEngine::should_use_hot_switch(false, Some("1.16.5")));
     }
 }

@@ -1,10 +1,95 @@
 use super::SwitchEngine;
 use anyhow::{Context, Result};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const KEYRING_SERVICE: &str = "gemini";
+const KEYRING_LEGACY_ACCOUNT: &str = "antigravity";
+const KEYRING_UNIFIED_ACCOUNT: &str = "antigravity-unified";
+const UNIFIED_SESSION_FLAG_FILE: &str = "antigravity-unified-session";
+
 impl SwitchEngine {
-    /// 写入系统凭据存储区 (macOS Keychain / Linux Secret Service)
+    /// 返回指定 `~/.gemini` 目录下的 Unified Session 标志文件路径
+    pub(super) fn unified_session_flag_path_in_dir(gemini_dir: &Path) -> PathBuf {
+        gemini_dir.join(UNIFIED_SESSION_FLAG_FILE)
+    }
+
+    /// 判断 Antigravity 2.40.0+ 当前是否处于 Unified Login 槽位（`~/.gemini/antigravity-unified-session` 存在）
+    pub fn is_unified_session_active() -> bool {
+        dirs::home_dir()
+            .map(|h| Self::unified_session_flag_path_in_dir(&h.join(".gemini")).exists())
+            .unwrap_or(false)
+    }
+
+    /// 清除 `~/.gemini/antigravity-unified-session` 标志文件（best-effort）
+    pub fn clear_unified_session_flag() {
+        if let Some(home) = dirs::home_dir() {
+            let _ = fs::remove_file(Self::unified_session_flag_path_in_dir(
+                &home.join(".gemini"),
+            ));
+        }
+    }
+
+    /// 跨平台删除系统凭据库中的指定 `(service, account)` 条目（best-effort，条目不存在不报错）
+    pub fn delete_keyring_entry(service: &str, account: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("security")
+                .args(["delete-generic-password", "-s", service, "-a", account])
+                .output();
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::ffi::OsStrExt;
+
+            #[link(name = "advapi32")]
+            extern "system" {
+                fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
+            }
+
+            let target = format!("{}:{}", service, account);
+            let target_wide: Vec<u16> = std::ffi::OsStr::new(&target)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let _ = CredDeleteW(target_wide.as_ptr(), 1, 0);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::sync::mpsc;
+
+            if let Ok(child) = std::process::Command::new("secret-tool")
+                .args(["clear", "service", service, "username", account])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let child_pid = child.id();
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(child.wait_with_output());
+                });
+                if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &child_pid.to_string()])
+                        .output();
+                }
+            }
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (service, account);
+        }
+    }
+
+    /// 写入系统凭据存储区 (macOS Keychain / Windows Credential Manager / Linux Secret Service)
     pub fn write_to_system_keyring(account: &crate::types::Account) -> Result<()> {
         let raw_expiry = account
             .token
@@ -210,6 +295,10 @@ impl SwitchEngine {
             }
         }
 
+        // 切号后退出 Unified Login 槽位：清除遗留的 antigravity-unified 条目与 antigravity-unified-session 标志
+        Self::delete_keyring_entry(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT);
+        Self::clear_unified_session_flag();
+
         Ok(())
     }
 
@@ -290,15 +379,43 @@ impl SwitchEngine {
         }
     }
 
-    /// 清理 2.34.0+ 客户端在会话切换时的陈旧缓存（解决 Issue #4026 根因）
+    /// 清理指定目录集合下的陈旧会话 scope 与登录状态缓存（纯路径版本，便于单测）
+    pub(super) fn clean_stale_session_caches_in_dirs(gemini_dir: &Path, app_data_dirs: &[PathBuf]) {
+        let _ = fs::remove_file(Self::unified_session_flag_path_in_dir(gemini_dir));
+
+        let clean_dir = |dir: &Path| {
+            if !dir.exists() {
+                return;
+            }
+            let _ = fs::remove_file(dir.join("credential-user-scope"));
+            let _ = fs::remove_file(dir.join("needs-auth-cache.json"));
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                            if name.starts_with("needs-auth-cache-") {
+                                let _ = fs::remove_file(&path);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        clean_dir(gemini_dir);
+        clean_dir(&gemini_dir.join("antigravity"));
+        for app_dir in app_data_dirs {
+            clean_dir(app_dir);
+        }
+    }
+
+    /// 清理 2.34.0+ / 2.40.0+ 客户端在会话切换时的陈旧缓存（解决 Issue #4026 及 Unified 槽位残留根因）
     pub fn clean_stale_session_caches() {
         if let Some(home) = dirs::home_dir() {
             let gemini_dir = home.join(".gemini");
-            let _ = fs::remove_file(gemini_dir.join("credential-user-scope"));
-            let _ = fs::remove_file(gemini_dir.join("needs-auth-cache.json"));
-            let agy_dir = gemini_dir.join("antigravity");
-            let _ = fs::remove_file(agy_dir.join("needs-auth-cache.json"));
-            let _ = fs::remove_file(agy_dir.join("credential-user-scope"));
+            let app_data_dirs = Self::collect_classic_app_data_dirs();
+            Self::clean_stale_session_caches_in_dirs(&gemini_dir, &app_data_dirs);
         }
     }
 
@@ -487,9 +604,40 @@ impl SwitchEngine {
         }
     }
 
-    /// 跨平台仅读取系统级钥匙串/凭据管理器中的 `(refresh_token, email)`（不回退文件，对齐主分支 2.0+ 经典款与 CLI 探测）
+    /// 按 slottedTokenStorage 槽位优先级读取系统凭据（纯函数，便于单测隔离系统 Keyring）
+    pub(super) fn read_system_keyring_credential_with<F>(
+        unified_active: bool,
+        reader: F,
+    ) -> Option<(Option<String>, Option<String>)>
+    where
+        F: Fn(&str, &str) -> Option<(Option<String>, Option<String>)>,
+    {
+        if unified_active {
+            reader(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT)
+                .or_else(|| reader(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT))
+        } else {
+            reader(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT)
+        }
+    }
+
+    /// 跨平台读取系统级钥匙串/凭据管理器中当前活跃槽位的 `(refresh_token, email)`
+    /// 当 `~/.gemini/antigravity-unified-session` 存在时优先读取 `gemini:antigravity-unified`，
+    /// 否则仅读取 `gemini:antigravity`（对齐 Antigravity 2.40.0 `slottedTokenStorage`）。
     pub fn read_system_keyring_credential() -> Option<(Option<String>, Option<String>)> {
-        Self::read_keyring_entry("gemini", "antigravity")
+        Self::read_system_keyring_credential_with(
+            Self::is_unified_session_active(),
+            Self::read_keyring_entry,
+        )
+    }
+
+    /// 读取 Legacy 槽位 (`gemini` / `antigravity`) 的 `(refresh_token, email)`
+    pub fn read_legacy_system_keyring_credential() -> Option<(Option<String>, Option<String>)> {
+        Self::read_keyring_entry(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT)
+    }
+
+    /// 读取 Unified 槽位 (`gemini` / `antigravity-unified`) 的 `(refresh_token, email)`
+    pub fn read_unified_system_keyring_credential() -> Option<(Option<String>, Option<String>)> {
+        Self::read_keyring_entry(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT)
     }
 
     /// 读取桌面端文件凭据回退 `~/.gemini/jetski-standalone-oauth-token`（当系统 Keyring 不可用或被拒访问时使用）
