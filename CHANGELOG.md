@@ -5,6 +5,30 @@
 
 ---
 
+## v1.3.1 (2026-12-13)
+
+### 中文
+
+**Antigravity 2.40.0+ 双槽位凭据与切号修复**
+
+- 适配 Antigravity 2.40.0 `slottedTokenStorage` 双槽位机制：当 `~/.gemini/antigravity-unified-session` 存在时优先读取系统凭据库中的 `gemini:antigravity-unified`，解决「原生端」当前账号显示与实际客户端不一致的问题。
+- 切号写入目标账号凭据时主动清除 `~/.gemini/antigravity-unified-session` 与 `gemini:antigravity-unified`，并补齐清理应用数据根目录下的 `credential-user-scope` 与 `needs-auth-cache-*`，确保切号真实生效。
+- Antigravity 2.x（及版本未知场景）切号默认改为完整重启客户端，通过进程树清理与 `wait_for_classic_app_exit` 等待旧进程完全退出后再补写凭据与拉起，解决仅杀 `language_server` 热切导致模型列表异常及 Orchestrator 设置丢失的问题。
+- `import_accounts_from_local_db` 同时扫描活跃、Legacy 与 Unified Keyring 槽位并去重。
+- 包含 Linux 与 macOS 跨平台条件编译修复。
+
+### English
+
+**Antigravity 2.40.0+ Dual-Slot Credentials & Account Switching Fix**
+
+- Adapted to Antigravity 2.40.0 `slottedTokenStorage`: prioritize `gemini:antigravity-unified` when `~/.gemini/antigravity-unified-session` exists, fixing the mismatch between the detected active desktop account and the actual logged-in account.
+- Clear `~/.gemini/antigravity-unified-session`, `gemini:antigravity-unified`, and app data root `credential-user-scope` / `needs-auth-cache-*` files on account switch so the legacy slot takes effect cleanly.
+- Default Antigravity 2.x (and unknown-version) switching to full client restart with full process-tree termination and `wait_for_classic_app_exit`, eliminating broken model lists and missing Orchestrator settings caused by killing only `language_server`.
+- Updated `import_accounts_from_local_db` to scan active, legacy, and unified keyring slots with deduplication.
+- Includes Linux and macOS cross-platform conditional compilation fixes.
+
+---
+
 ## v1.3.0 (2026-12-12)
 
 ### 中文
