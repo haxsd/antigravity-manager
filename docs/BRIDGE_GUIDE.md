@@ -60,9 +60,9 @@ Open Antigravity Manager → 4th tab **"Bridge"**.
 
 | Profile | Who it is for | Capability |
 | :--- | :--- | :--- |
-| **Read-only audit** (7 tools) | Let AI read and explain a codebase | View files, read Word/PDF, view images only |
-| **Standard read-write** (12 tools, recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
-| **Full development** (13 tools) | AI needs to build or run tests | Adds restricted terminal commands (allowlist + directory jail) |
+| **Read-only audit** (8 tools) | Let AI read and explain a codebase | View files, read Word/PDF, view images only |
+| **Standard read-write** (13 tools, recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
+| **Full development** (14 tools) | AI needs to build or run tests | Adds restricted terminal commands (allowlist + directory jail) |
 
 > When unsure, use **Standard** — it covers ~95% of real work.
 
@@ -111,7 +111,8 @@ Same flow: **Settings → Connectors / Custom MCP** → address → pairing code
 | List folder | `files_list` | ✅ | ✅ | ✅ | List a directory, skipping `.git`/`node_modules` |
 | Find files | `files_glob` | ✅ | ✅ | ✅ | Glob matching (e.g. `**/*.rs`) |
 | Search | `files_search` | ✅ | ✅ | ✅ | Regex full-text search honouring `.gitignore` |
-| Read file | `files_read` | ✅ | ✅ | ✅ | Read text with line numbers, up to 800 lines |
+| Outline file | `files_outline` | ✅ | ✅ | ✅ | Extract a symbol/heading outline per language, so the model reads structure first |
+| Read file | `files_read` | ✅ | ✅ | ✅ | Read text with line numbers (200 lines by default, up to 800); batch via `files=[...]` (up to 8 files) |
 | Read Word/PDF | `files_read_doc` | ✅ | ✅ | ✅ | **Native `.docx` / `.pdf` extraction**, paginated |
 | View image | `files_read_image` | ✅ | ✅ | ✅ | **Sends png/jpg/webp/gif to the model** (≤4 MiB) |
 | Edit file | `files_patch` | ❌ | ✅ | ✅ | Precise replacement, **multi-file batch with pre-check & auto-rollback on write failure** |
@@ -121,7 +122,7 @@ Same flow: **Settings → Connectors / Custom MCP** → address → pairing code
 | Snapshots | `checkpoints_manage` | ❌ | ✅ | ✅ | List / inspect / restore snapshots |
 | Run command | `shell_exec` | ❌ | ❌ | ✅ | Restricted terminal (allowlist + jail) |
 
-Tool totals: **7 / 12 / 13**.
+Tool totals: **8 / 13 / 14**.
 
 ---
 
