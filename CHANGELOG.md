@@ -5,6 +5,36 @@
 
 ---
 
+## v1.3.2 (2026-12-14)
+
+### 中文
+
+**远程桥接体积优化：降低网页端额度消耗**
+
+- 新增 `files_outline` 工具：按语言（Markdown / Rust / TS / Vue / Python / Go / Java / TOML / YAML / JSON）提取符号与标题大纲，只返回 `行号: 结构`，替代「先整文件读取再自己找位置」的高消耗路径。权限档位工具数同步为 `readonly 8 / standard 13 / power 14`。
+- `files_read` 支持 `files=[{path,start_line,end_line}]` 批量读取，单次可读 8 个文件、合计 1000 行 / 36000 字符；单文件默认从 800 行降为 200 行，并新增字符预算，避免一次拉入超长文档。
+- 修复 `files_glob` 花括号展开（`*.{ts,tsx}`、`src/{a,b}/*.rs`）与字符类（`[0-9]`、`[!a]`），此前花括号被当成字面量导致远程端需要反复补发查询。
+- `files_search` 结果不再同时返回重复的 `text` / `context` 字段，超长行按 300 字符截断、总输出上限 16000 字符，命中预算耗尽时正确标记 `truncated`。
+- MCP 工具结果由 pretty JSON 改为紧凑 JSON（`ok()`），固定开销显著下降。
+- `shell_exec` 输出上限由 32 KiB 降为 16 KiB，截断策略改为保留头 25% + 提示标记 + 尾 75%，既能看到命令开头也能看到最终结论。
+- 移除 `read_file` 结果中的冗余元数据，行号前缀压缩为 `N: ` 形式，并返回 `next_start_line` 便于精确续读。
+- GUI 桥接页展示的工具数量与审计日志标签同步支持 `files_outline`。
+
+### English
+
+**Slimmer Remote Bridge Output to Cut Web Quota Burn**
+
+- New `files_outline` tool: extracts symbol / heading outlines for Markdown, Rust, TS, Vue, Python, Go, Java, TOML, YAML, and JSON, returning only `line: structure` so remote agents no longer need a full-file read just to locate code. Profile tool counts are now `readonly 8 / standard 13 / power 14`.
+- `files_read` accepts `files=[{path,start_line,end_line}]` batch reads (up to 8 files, 1000 lines, 36000 chars per call); the default window dropped from 800 to 200 lines and single-file output is now character-budgeted.
+- Fixed `files_glob` brace expansion (`*.{ts,tsx}`, `src/{a,b}/*.rs`) and character classes (`[0-9]`, `[!a]`); braces were previously matched literally, forcing remote clients to re-issue queries.
+- `files_search` no longer duplicates `text` / `context` payloads, truncates overly long lines at 300 chars with a 16000-char total budget, and reports `truncated` when the budget runs out.
+- MCP tool results switched from pretty-printed to compact JSON, removing fixed per-call overhead.
+- `shell_exec` output cap lowered from 32 KiB to 16 KiB with head-25% / marker / tail-75% truncation so both the command start and final result survive.
+- Removed redundant `read_file` metadata, compacted line prefixes to `N: `, and added `next_start_line` for precise follow-up reads.
+- The GUI bridge page and audit log labels now cover `files_outline`.
+
+---
+
 ## v1.3.1 (2026-12-13)
 
 ### 中文
