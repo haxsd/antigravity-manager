@@ -176,7 +176,8 @@ async fn subdirectory_listing_and_search_work() {
         .expect("files_search(src) 应成功"),
     );
     assert!(searched.contains("main.rs"));
-    assert!(searched.contains("\"mode\": \"content\""));
+    let searched_json: Value = serde_json::from_str(&searched).unwrap();
+    assert_eq!(searched_json["mode"], "content");
 
     let root_list = output_text(call_tool(&ctx, "files_list", &json!({})).await.unwrap());
     assert!(!root_list.contains("\".env\""));
@@ -295,9 +296,9 @@ async fn shell_exec_gated_by_profile() {
 
 #[test]
 fn profile_tool_counts_match_contract() {
-    assert_eq!(setup("readonly").manager.tool_defs().len(), 7);
-    assert_eq!(setup("standard").manager.tool_defs().len(), 12);
-    assert_eq!(setup("power").manager.tool_defs().len(), 13);
+    assert_eq!(setup("readonly").manager.tool_defs().len(), 8);
+    assert_eq!(setup("standard").manager.tool_defs().len(), 13);
+    assert_eq!(setup("power").manager.tool_defs().len(), 14);
 }
 
 #[tokio::test]
@@ -759,8 +760,9 @@ async fn mcp_requires_bearer_and_serves_tools() {
         .unwrap();
     let list_json = body_json(list).await;
     let tools = list_json["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12, "standard 档位应有 12 个工具");
+    assert_eq!(tools.len(), 13, "standard 档位应有 13 个工具");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"files_outline"));
     assert!(names.contains(&"files_read_doc"));
     assert!(names.contains(&"files_patch_docx"));
     assert!(!names.contains(&"shell_exec"));
@@ -1268,4 +1270,233 @@ async fn files_read_doc_pagination_offset_not_shifted_by_redaction() {
         &content2[..content2.len().min(30)]
     );
     assert!(!content2.contains('B'), "第 2 页出现了跨页重复字符 B");
+}
+
+// ---------------- Token/额度相关：读切片、批量读、大纲、glob、搜索去重 ----------------
+
+#[tokio::test]
+async fn files_read_clamps_lines_caps_chars_and_supports_batch() {
+    let fx = setup("standard");
+    let long: String = (1..=900).map(|i| format!("line-{i}\n")).collect::<String>();
+    std::fs::write(fx.workspace.join("long.txt"), &long).unwrap();
+    let ctx = ctx_of(&fx.manager);
+
+    // end_line 超过硬上限 → clamp 到 800 行，并给出续读游标
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read",
+            &json!({"path": "long.txt", "end_line": 9999}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["total_lines"], 900);
+    assert_eq!(v["end_line"], 800);
+    assert_eq!(v["truncated"], true);
+    assert_eq!(v["next_start_line"], 801);
+    let content = v["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("1: line-1\n"),
+        "实际开头: {:?}",
+        &content[..content.len().min(20)]
+    );
+    assert!(!content.contains('\t'), "行号前缀不应包含制表符");
+
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read",
+            &json!({"path": "long.txt", "start_line": 850, "end_line": 9999}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["end_line"], 900);
+    assert_eq!(v["truncated"], false);
+    assert!(v.get("next_start_line").is_none());
+
+    // 字符预算截断
+    std::fs::write(fx.workspace.join("dense.txt"), "x".repeat(4000) + "\n").unwrap();
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read",
+            &json!({"path": "dense.txt", "max_chars": 500}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["truncated"], true);
+    assert!(v["content"].as_str().unwrap().chars().count() <= 520);
+
+    // 批量读：多文件一次往返，敏感文件逐项隔离
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_read",
+            &json!({"files": [
+                {"path": "README.md"},
+                {"path": ".env"},
+                {"path": "docs/说明.md"}
+            ]}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(v["count"], 3);
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files[0]["ok"], true);
+    assert!(files[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("hello bridge"));
+    assert_eq!(files[1]["ok"], false, "敏感文件必须被逐项拒绝");
+    assert_eq!(files[2]["ok"], true);
+    assert!(files[2]["content"]
+        .as_str()
+        .unwrap()
+        .contains("中文文档内容"));
+
+    let err = call_tool(
+        &ctx,
+        "files_read",
+        &json!({"files": (0..9).map(|_| json!({"path": "README.md"})).collect::<Vec<_>>()}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("最多"), "实际错误: {err}");
+}
+
+#[tokio::test]
+async fn files_outline_extracts_structure_and_blocks_sensitive_paths() {
+    let fx = setup("standard");
+    let ctx = ctx_of(&fx.manager);
+
+    let raw = output_text(
+        call_tool(&ctx, "files_outline", &json!({"path": "README.md"}))
+            .await
+            .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let outline = v["outline"].as_array().unwrap();
+    assert!(outline
+        .iter()
+        .any(|l| l.as_str().unwrap_or("").starts_with("L1: # 示例项目")));
+
+    let raw = output_text(
+        call_tool(&ctx, "files_outline", &json!({"path": "src/main.rs"}))
+            .await
+            .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert!(v["outline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l.as_str().unwrap_or("").starts_with("L1: fn main")));
+
+    // 批量：逐项错误隔离
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_outline",
+            &json!({"paths": ["README.md", ".env"]}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files[0]["ok"], true);
+    assert_eq!(files[1]["ok"], false);
+
+    // 单文件：敏感路径与越界路径直接报错
+    assert!(call_tool(&ctx, "files_outline", &json!({"path": ".env"}))
+        .await
+        .is_err());
+    assert!(
+        call_tool(&ctx, "files_outline", &json!({"path": "../outside.txt"}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn files_glob_supports_braces_and_skips_sensitive() {
+    let fx = setup("standard");
+    let ctx = ctx_of(&fx.manager);
+    let raw = output_text(
+        call_tool(&ctx, "files_glob", &json!({"pattern": "**/*.{md,rs}"}))
+            .await
+            .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let files: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    assert!(files.contains(&"README.md"), "实际: {files:?}");
+    assert!(files.contains(&"docs/说明.md"), "实际: {files:?}");
+    assert!(files.contains(&"src/main.rs"), "实际: {files:?}");
+    assert!(!files.iter().any(|f| f.ends_with(".env.example")));
+    assert!(!files.contains(&".env"));
+}
+
+#[tokio::test]
+async fn files_search_deduplicates_fields_and_truncates_long_lines() {
+    let fx = setup("standard");
+    let long_line = format!("needle {}\n", "z".repeat(600));
+    std::fs::write(
+        fx.workspace.join("long_line.txt"),
+        format!("{long_line}tail\n"),
+    )
+    .unwrap();
+    let ctx = ctx_of(&fx.manager);
+
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_search",
+            &json!({"pattern": "needle", "glob": "*.txt", "context_lines": 0}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    let text = hits[0]["text"].as_str().unwrap();
+    assert!(
+        hits[0].get("context").is_none(),
+        "零上下文时不应重复输出 context"
+    );
+    assert!(
+        text.chars().count() <= 310,
+        "单行未截断: {}",
+        text.chars().count()
+    );
+    assert!(text.ends_with("..."));
+
+    let raw = output_text(
+        call_tool(
+            &ctx,
+            "files_search",
+            &json!({"pattern": "needle", "glob": "*.txt", "context_lines": 1}),
+        )
+        .await
+        .unwrap(),
+    );
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let hits = v["hits"].as_array().unwrap();
+    assert!(hits[0].get("text").is_none(), "有上下文时不应重复输出 text");
+    let ctx_text = hits[0]["context"].as_str().unwrap();
+    assert!(ctx_text.contains("2: tail"));
+    assert!(ctx_text.chars().count() <= 700);
 }

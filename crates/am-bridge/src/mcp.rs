@@ -415,6 +415,8 @@ fn instructions(ctx: &tools::ToolContext) -> String {
     ));
     s.push_str("Guidance:\n");
     s.push_str("- Prefer files_search / files_read to inspect code; use workspace_info first in unfamiliar repos.\n");
+    s.push_str("- Large files: call files_outline first to get symbol line numbers, then files_read only the needed slice.\n");
+    s.push_str("- Reading several files: batch them in one files_read(files=[...]) call instead of one call per file.\n");
     s.push_str("- For .docx / .pdf use files_read_doc (native text extraction); scanned PDFs may return no text.\n");
     s.push_str("- To edit .docx Word documents in place while preserving template styles/tables/images, use files_patch_docx (body & table text only; not for comments/track-changes/complex fields; auto-snapshotted).\n");
     s.push_str("- For images (.png/.jpg/.webp/.gif) use files_read_image (returns native image content).\n");

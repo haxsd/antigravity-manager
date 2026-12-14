@@ -1,4 +1,4 @@
-//! 精简工具集：7 / 12 / 13 个工具按安全档位动态暴露。
+//! 精简工具集：8 / 13 / 14 个工具按安全档位动态暴露。
 //!
 //! 所有重 IO 操作都经过 `io_semaphore` 限流，避免占满 `am-gui` 的紧凑阻塞线程池。
 
@@ -46,15 +46,16 @@ pub enum ToolOutput {
 /// 工具定义（JSON Schema），按档位过滤。
 pub fn tool_definitions(profile: SecurityProfile) -> Vec<Value> {
     let all = vec![
-        // 只读组（readonly 档位即开放这 7 个）
+        // 只读组（readonly 档位即开放这 8 个）
         fs_tools::def_workspace_info(),
         fs_tools::def_files_list(),
         fs_tools::def_files_glob(),
         fs_tools::def_files_search(),
+        fs_tools::def_files_outline(),
         fs_tools::def_files_read(),
         doc_tools::def_files_read_doc(),
         doc_tools::def_files_read_image(),
-        // 写入组（standard 档位额外开放这 5 个）
+        // 写入组（standard 档位额外开放这 5 个，共 13 个）
         fs_tools::def_files_patch(),
         doc_tools::def_files_patch_docx(),
         fs_tools::def_files_write(),
@@ -64,8 +65,8 @@ pub fn tool_definitions(profile: SecurityProfile) -> Vec<Value> {
         shell_tool::def_shell_exec(),
     ];
     let keep = match profile {
-        SecurityProfile::ReadOnly => 7,
-        SecurityProfile::Standard => 12,
+        SecurityProfile::ReadOnly => 8,
+        SecurityProfile::Standard => 13,
         SecurityProfile::Power => all.len(),
     };
     all.into_iter().take(keep).collect()
@@ -78,6 +79,7 @@ pub fn is_known_tool(name: &str) -> bool {
             | "files_list"
             | "files_glob"
             | "files_search"
+            | "files_outline"
             | "files_read"
             | "files_read_doc"
             | "files_read_image"
@@ -109,6 +111,7 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<To
         "files_list" => fs_tools::files_list(ctx, args).await,
         "files_glob" => fs_tools::files_glob(ctx, args).await,
         "files_search" => fs_tools::files_search(ctx, args).await,
+        "files_outline" => fs_tools::files_outline(ctx, args).await,
         "files_read" => fs_tools::files_read(ctx, args).await,
         "files_read_doc" => doc_tools::files_read_doc(ctx, args).await,
         "files_read_image" => doc_tools::files_read_image(ctx, args).await,
@@ -122,9 +125,11 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<To
     }
 }
 
-/// 通用工具返回：成功时把结构化结果序列化为 JSON 文本。
+/// 通用工具返回：成功时把结构化结果序列化为紧凑 JSON 文本。
+///
+/// 紧凑格式可显著减少云端模型上下文体积（Gemini 网页端每轮都会重发历史工具结果）。
 pub(crate) fn ok(value: Value) -> Result<ToolOutput, String> {
-    serde_json::to_string_pretty(&value)
+    serde_json::to_string(&value)
         .map(ToolOutput::Text)
         .map_err(|e| e.to_string())
 }
@@ -149,6 +154,7 @@ pub(crate) fn tool_schema(
             | "files_list"
             | "files_glob"
             | "files_search"
+            | "files_outline"
             | "files_read"
             | "files_read_doc"
             | "files_read_image"

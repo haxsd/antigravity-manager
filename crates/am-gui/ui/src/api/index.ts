@@ -837,7 +837,7 @@ export const api = {
         workspace_root: config.workspace_root ?? null,
         security_profile: config.security_profile,
         writes_paused: config.writes_paused,
-        tool_count: config.security_profile === 'readonly' ? 7 : config.security_profile === 'power' ? 13 : 12,
+        tool_count: config.security_profile === 'readonly' ? 8 : config.security_profile === 'power' ? 14 : 13,
       };
       return MOCK_BRIDGE_STATUS;
     }
@@ -951,7 +951,7 @@ let MOCK_BRIDGE_STATUS: BridgeStatus = {
   workspace_root: null,
   security_profile: 'standard',
   writes_paused: false,
-  tool_count: 12,
+  tool_count: 13,
   public_base_url: null,
   mcp_endpoint: null,
   active_grants: 0,

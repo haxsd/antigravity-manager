@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use super::{bool_arg, ok, str_arg, tool_schema, u64_arg, ToolContext, ToolOutput};
 use crate::security::{redact_secrets, resolve_workspace_path};
 
-const MAX_OUTPUT_BYTES: usize = 32 * 1024;
+/// 单流输出上限（头尾共 16 KiB，兼顾开头信息与末尾报错）。
+const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 
 pub fn def_shell_exec() -> Value {
     tool_schema(
@@ -143,16 +144,60 @@ pub async fn shell_exec(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, S
 }
 
 /// 按字节上限截断字符串，保证不会切断 UTF-8 字符边界。返回是否发生了截断。
+///
+/// 超限时保留「开头 25% + 截断提示 + 末尾 75%」：编译/测试报错通常在末尾，
+/// 只留头部会让模型误判结果并反复重跑命令。
 pub fn truncate_utf8(s: &mut String, max_bytes: usize) -> bool {
     if s.len() <= max_bytes {
         return false;
     }
-    let mut idx = max_bytes;
+    let marker_budget = max_bytes / 8;
+    let head_budget = max_bytes / 4;
+    let tail_budget = max_bytes
+        .saturating_sub(head_budget)
+        .saturating_sub(marker_budget);
+    if tail_budget == 0 || marker_budget < 24 {
+        // 预算过小：退回安全头部截断
+        let idx = floor_char_boundary(s, max_bytes);
+        s.truncate(idx);
+        return true;
+    }
+    let head_end = floor_char_boundary(s, head_budget);
+    let tail_start = ceil_char_boundary(s, s.len().saturating_sub(tail_budget));
+    if tail_start <= head_end {
+        let idx = floor_char_boundary(s, max_bytes);
+        s.truncate(idx);
+        return true;
+    }
+    let dropped = tail_start - head_end;
+    let marker = format!("\n... [truncated {dropped} bytes] ...\n");
+    let mut out = String::with_capacity(max_bytes);
+    if marker.len() <= marker_budget {
+        out.push_str(&s[..head_end]);
+        out.push_str(&marker);
+        out.push_str(&s[tail_start..]);
+    } else {
+        out.push_str(&s[..floor_char_boundary(s, max_bytes.saturating_sub(tail_budget))]);
+        out.push_str(&s[tail_start..]);
+    }
+    *s = out;
+    true
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
     while idx > 0 && !s.is_char_boundary(idx) {
         idx -= 1;
     }
-    s.truncate(idx);
-    true
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
 }
 
 async fn kill_tree(pid: Option<u32>) {
@@ -191,6 +236,20 @@ mod tests {
         let mut short = String::from("ok");
         assert!(!truncate_utf8(&mut short, 16));
         assert_eq!(short, "ok");
+    }
+
+    #[test]
+    fn truncate_utf8_keeps_head_and_tail() {
+        let mut s = format!(
+            "START-OUTPUT\n{}\nthread 'main' panicked: test failed at line 42\n",
+            "x".repeat(50_000)
+        );
+        let changed = truncate_utf8(&mut s, 4096);
+        assert!(changed);
+        assert!(s.len() <= 4096, "actual {}", s.len());
+        assert!(s.starts_with("START-OUTPUT"));
+        assert!(s.contains("[truncated"));
+        assert!(s.trim_end().ends_with("test failed at line 42"));
     }
 
     #[test]
