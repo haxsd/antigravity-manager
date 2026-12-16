@@ -1,4 +1,4 @@
-import { LangCode, LANGUAGES } from './constants';
+import { LangCode, LANGUAGES, normalizeLangCode } from './constants';
 import { ensureUiLocaleLoaded, tUi } from './ui';
 
 export function ensureLocaleLoaded(lang: string): Promise<void> {
@@ -15,7 +15,7 @@ export function getTranslation(lang: string, keyPath: string, defaultValue?: str
 }
 
 export function createTranslator(lang: string) {
-  const isZh = lang === 'zh' || lang === 'zh-TW';
+  const isZh = lang === 'zh' || lang === 'zh-CN';
   const isEn = lang === 'en';
 
   return {
@@ -29,16 +29,16 @@ export function createTranslator(lang: string) {
       if (options[lang] !== undefined) {
         return options[lang]!;
       }
-      if (lang === 'zh-TW' && options['zh-TW'] !== undefined) {
-        return options['zh-TW']!;
-      }
       if (isZh) {
         return options.zh;
       }
-      return options.en;
+      if (options.en !== undefined) {
+        return options.en;
+      }
+      return options.zh;
     },
   };
 }
 
-export { LANGUAGES };
+export { LANGUAGES, normalizeLangCode };
 export type { LangCode };

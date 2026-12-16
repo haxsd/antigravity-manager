@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod context_monitor;
 pub mod device;
+pub mod ops_log;
 pub mod quota;
 pub mod runtime;
 pub mod service;
@@ -16,6 +17,7 @@ pub mod version;
 
 use anyhow::{anyhow, Result};
 pub use config::*;
+pub use ops_log::{AccountOpsSummary, OpsAnalyticsReport, QuotaSnapshotPoint, SwitchEventRecord};
 pub use quota::QuotaFetchResult;
 pub use runtime::{shared_http_client, trim_process_memory};
 pub use service::*;
@@ -578,12 +580,14 @@ impl AntigravityManager {
                     account.disabled_reason = None;
                 }
                 self.storage.save_account(&account)?;
+                self.record_quota_snapshot_best_effort(&account, false);
                 Ok(quota)
             }
             QuotaFetchResult::NeedDisable { reason } => {
                 account.disabled = true;
                 account.disabled_reason = Some(reason.clone());
                 self.storage.save_account(&account)?;
+                self.record_quota_snapshot_best_effort(&account, false);
                 Err(anyhow!("Account Disabled: {}", reason))
             }
             QuotaFetchResult::TransientError(msg) => Err(anyhow!("Transient error: {}", msg)),
@@ -616,54 +620,150 @@ impl AntigravityManager {
         &self,
         query: &str,
         restart: bool,
+        on_progress: F,
+    ) -> Result<Account>
+    where
+        F: FnMut(&SwitchProgressEvent),
+    {
+        self.switch_account_with_meta(query, restart, "manual", None, on_progress)
+    }
+
+    /// 带触发来源元数据的切号入口（静默记录切号账本，账本写入失败不阻断切号）。
+    pub fn switch_account_with_meta<F>(
+        &self,
+        query: &str,
+        restart: bool,
+        trigger: &str,
+        reason: Option<String>,
         mut on_progress: F,
     ) -> Result<Account>
     where
         F: FnMut(&SwitchProgressEvent),
     {
-        let mut account = self
+        let started = std::time::Instant::now();
+        let hosts = Self::resolve_active_hosts_with_storage(&self.storage);
+        let from_email = hosts.app_account.clone();
+        let from_account_id = from_email.as_ref().and_then(|fe| {
+            self.storage
+                .get_active_index_context()
+                .ok()
+                .and_then(|(_, _, app_id, _, _, _)| app_id)
+                .or_else(|| self.find_account(fe).ok().flatten().map(|a| a.id))
+        });
+
+        let account = self
             .find_account(query)?
             .ok_or_else(|| anyhow!("Account not found matching query: {}", query))?;
+        let to_account_id = account.id.clone();
+        let to_email = account.email.clone();
 
-        let _guard = SwitchGuard::acquire()?;
+        let result: Result<Account> = (|| {
+            let mut account = account;
+            let _guard = SwitchGuard::acquire()?;
 
-        if account.device_profile.is_none() {
-            let profile = device::generate_device_profile();
-            account.device_profile = Some(profile);
-            let _ = self.storage.save_account(&account);
+            if account.device_profile.is_none() {
+                let profile = device::generate_device_profile();
+                account.device_profile = Some(profile);
+                let _ = self.storage.save_account(&account);
+            }
+
+            on_progress(&SwitchProgressEvent::new(
+                &account.id,
+                &account.email,
+                SwitchStage::WritingCredentials,
+                "Writing credentials to client storage",
+            ));
+            switcher::SwitchEngine::switch(&account, restart)?;
+            switcher::SwitchEngine::invalidate_active_hosts_cache();
+            on_progress(&SwitchProgressEvent::new(
+                &account.id,
+                &account.email,
+                SwitchStage::RestartingHost,
+                "Client restarted with new credentials",
+            ));
+
+            account.last_used = Some(chrono::Utc::now().timestamp());
+            on_progress(&SwitchProgressEvent::new(
+                &account.id,
+                &account.email,
+                SwitchStage::PersistingState,
+                "Persisting account state",
+            ));
+            self.persist_switch_state(&account)?;
+
+            on_progress(&SwitchProgressEvent::new(
+                &account.id,
+                &account.email,
+                SwitchStage::Completed,
+                "Switch completed",
+            ));
+            Ok(account)
+        })();
+
+        let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let record = ops_log::NewSwitchEvent {
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+            from_account_id,
+            from_email,
+            to_account_id,
+            to_email,
+            trigger: trigger.to_string(),
+            reason,
+            success: result.is_ok(),
+            duration_ms,
+            error_message: result.as_ref().err().map(|e| e.to_string()),
+        };
+        if let Ok(ledger) = ops_log::OpsLedger::open(self.storage.base_dir()) {
+            if let Err(e) = ledger.record_switch(&record) {
+                tracing::warn!("Failed to record switch event: {}", e);
+            }
         }
 
-        on_progress(&SwitchProgressEvent::new(
-            &account.id,
-            &account.email,
-            SwitchStage::WritingCredentials,
-            "Writing credentials to client storage",
-        ));
-        switcher::SwitchEngine::switch(&account, restart)?;
-        switcher::SwitchEngine::invalidate_active_hosts_cache();
-        on_progress(&SwitchProgressEvent::new(
-            &account.id,
-            &account.email,
-            SwitchStage::RestartingHost,
-            "Client restarted with new credentials",
-        ));
+        result
+    }
 
-        account.last_used = Some(chrono::Utc::now().timestamp());
-        on_progress(&SwitchProgressEvent::new(
-            &account.id,
-            &account.email,
-            SwitchStage::PersistingState,
-            "Persisting account state",
-        ));
-        self.persist_switch_state(&account)?;
+    fn record_quota_snapshot_best_effort(&self, account: &Account, is_rate_limited: bool) {
+        let snap = ops_log::NewQuotaSnapshot {
+            ts_ms: chrono::Utc::now().timestamp_millis(),
+            account_id: account.id.clone(),
+            email: account.email.clone(),
+            gemini_pct: account.quota.as_ref().and_then(|q| q.gemini_percentage),
+            claude_pct: account.quota.as_ref().and_then(|q| q.claude_percentage),
+            subscription_tier: account
+                .quota
+                .as_ref()
+                .and_then(|q| q.subscription_tier.clone()),
+            is_rate_limited,
+            is_restricted: account.is_restricted(),
+        };
+        if let Ok(ledger) = ops_log::OpsLedger::open(self.storage.base_dir()) {
+            if let Err(e) = ledger.record_quota_snapshot(&snap) {
+                tracing::warn!("Failed to record quota snapshot: {}", e);
+            }
+        }
+    }
 
-        on_progress(&SwitchProgressEvent::new(
-            &account.id,
-            &account.email,
-            SwitchStage::Completed,
-            "Switch completed",
-        ));
-        Ok(account)
+    pub(crate) fn record_quota_snapshot_for_account(
+        &self,
+        account: &Account,
+        is_rate_limited: bool,
+    ) {
+        self.record_quota_snapshot_best_effort(account, is_rate_limited);
+    }
+
+    pub fn get_ops_analytics(
+        &self,
+        start_ts_ms: Option<i64>,
+        end_ts_ms: Option<i64>,
+    ) -> Result<OpsAnalyticsReport> {
+        let ledger = ops_log::OpsLedger::open(self.storage.base_dir())?;
+        let accounts = self.storage.list_full_accounts()?;
+        ledger.build_report(&accounts, start_ts_ms, end_ts_ms)
+    }
+
+    pub fn prune_ops_logs(&self, days: u32) -> Result<usize> {
+        let ledger = ops_log::OpsLedger::open(self.storage.base_dir())?;
+        ledger.prune_older_than_days(days)
     }
 
     /// 切号后的本地持久化：任何失败都必须上报，避免「界面显示已切，重启后状态丢失」
@@ -1121,14 +1221,20 @@ impl AntigravityManager {
 
         let best = self.pick_best_account(filter)?;
         if let Some(ref acc) = best {
-            self.switch_account(&acc.id, restart)?;
+            self.switch_account_with_meta(
+                &acc.id,
+                restart,
+                "smart",
+                Some(format!("strategy={} pool={}", strategy_str, prefer_str)),
+                |_| {},
+            )?;
         }
         Ok(best)
     }
 
     /// 异步安全切号：切号前自动检查并刷新空/即将过期的 access_token，确保导入账号与静置账号一键切号即用
     pub async fn switch_account_with_refresh(&self, query: &str, restart: bool) -> Result<Account> {
-        self.switch_account_with_refresh_progress(query, restart, |_| {})
+        self.switch_account_with_refresh_meta(query, restart, "manual", None, |_| {})
             .await
     }
 
@@ -1137,6 +1243,22 @@ impl AntigravityManager {
         &self,
         query: &str,
         restart: bool,
+        on_progress: F,
+    ) -> Result<Account>
+    where
+        F: FnMut(&SwitchProgressEvent) + Send + 'static,
+    {
+        self.switch_account_with_refresh_meta(query, restart, "manual", None, on_progress)
+            .await
+    }
+
+    /// 带触发来源元数据的异步切号入口
+    pub async fn switch_account_with_refresh_meta<F>(
+        &self,
+        query: &str,
+        restart: bool,
+        trigger: &str,
+        reason: Option<String>,
         mut on_progress: F,
     ) -> Result<Account>
     where
@@ -1159,8 +1281,9 @@ impl AntigravityManager {
 
         let mgr = self.clone();
         let acc_id = account.id.clone();
+        let trigger_owned = trigger.to_string();
         tokio::task::spawn_blocking(move || {
-            mgr.switch_account_with_progress(&acc_id, restart, on_progress)
+            mgr.switch_account_with_meta(&acc_id, restart, &trigger_owned, reason, on_progress)
         })
         .await
         .map_err(|e| anyhow!("Switch task join error: {}", e))?
@@ -1217,7 +1340,15 @@ impl AntigravityManager {
         };
 
         if let Some(acc) = best {
-            let switched = self.switch_account_with_refresh(&acc.id, restart).await?;
+            let switched = self
+                .switch_account_with_refresh_meta(
+                    &acc.id,
+                    restart,
+                    "smart",
+                    Some(format!("strategy={} pool={}", strategy_str, prefer_str)),
+                    |_| {},
+                )
+                .await?;
             return Ok(Some(switched));
         }
         Ok(None)

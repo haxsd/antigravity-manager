@@ -326,9 +326,77 @@ export type LocalUsageReport = {
   }[];
 };
 
+export type SwitchEventRecord = {
+  id: number;
+  tsMs: number;
+  fromAccountId?: string | null;
+  fromEmail?: string | null;
+  toAccountId: string;
+  toEmail: string;
+  trigger: 'manual' | 'smart' | 'auto_quota' | 'auto_rate_limit' | string;
+  reason?: string | null;
+  success: boolean;
+  durationMs: number;
+  errorMessage?: string | null;
+};
+
+export type QuotaSnapshotPoint = {
+  tsMs: number;
+  accountId: string;
+  email: string;
+  geminiPct?: number | null;
+  claudePct?: number | null;
+  isRateLimited: boolean;
+};
+
+export type AccountOpsSummary = {
+  accountId: string;
+  email: string;
+  tier: string;
+  isRestricted: boolean;
+  geminiPct?: number | null;
+  claudePct?: number | null;
+  earliestResetAt?: number | null;
+  switchInCount: number;
+  autoSwitchOutCount: number;
+  rateLimitCount: number;
+  geminiDrainPerHour?: number | null;
+  claudeDrainPerHour?: number | null;
+  estGeminiHoursLeft?: number | null;
+  estClaudeHoursLeft?: number | null;
+  snapshotCount: number;
+  lastSnapshotTsMs?: number | null;
+};
+
+export type OpsAnalyticsReport = {
+  totalSwitches: number;
+  manualSwitches: number;
+  smartSwitches: number;
+  autoSwitches: number;
+  failedSwitches: number;
+  rateLimitEvents: number;
+  avgSwitchDurationMs: number;
+  trackedAccountCount: number;
+  recentSwitches: SwitchEventRecord[];
+  accountHealth: AccountOpsSummary[];
+  quotaSeries: QuotaSnapshotPoint[];
+};
+
 export const api = {
   getLocalRecordedUsage(range: { startTsMs: number | null; endTsMs: number | null }) {
     return invokeTauri<LocalUsageReport>('get_local_recorded_usage', range);
+  },
+
+  // 1.1 获取账号运维与配额账本报告（切号历史 + 配额掉电速率 + 限流统计）
+  async getOpsAnalytics(range?: {
+    startTsMs?: number | null;
+    endTsMs?: number | null;
+  }): Promise<OpsAnalyticsReport | null> {
+    if (!isTauri()) return null;
+    return invokeTauri<OpsAnalyticsReport>('get_ops_analytics', {
+      startTsMs: range?.startTsMs ?? null,
+      endTsMs: range?.endTsMs ?? null,
+    });
   },
 
   // 1. 获取全景统计报告（可选传入毫秒级时间范围 startTsMs / endTsMs）

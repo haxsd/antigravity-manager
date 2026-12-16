@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Sparkles,
   RefreshCw,
@@ -6,14 +6,14 @@ import {
   ChevronDown,
   Zap,
   ShieldCheck,
-  TrendingUp,
   Clock,
-  Gauge,
   AlertTriangle,
   Users,
+  History,
+  ArrowRight,
 } from 'lucide-react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { api, HostTarget, BackendAccount } from '../api';
+import { api, HostTarget, BackendAccount, OpsAnalyticsReport } from '../api';
 import { tUi } from '../i18n/ui';
 import { useHideClaudeQuota } from '../utils/quota';
 import {
@@ -160,9 +160,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
     disabledCount: 0,
   });
 
-  // 实时等化器脉冲数据（来自真实 recentTraffic）
-  const [pulseBars, setPulseBars] = useState<Array<{ time: string; tokens: number; tps: number }>>([]);
-  const [hoveredBarIdx, setHoveredBarIdx] = useState<number | null>(null);
+  // 运维切号与配额掉电账本摘要
+  const [opsReport, setOpsReport] = useState<OpsAnalyticsReport | null>(null);
   const [switchNotice, setSwitchNotice] = useState<{
     type: 'info' | 'success' | 'error';
     message: string;
@@ -186,8 +185,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
   // 加载全量数据
   const loadDashboardData = useCallback(async () => {
     try {
-      // 1. KPI 报告
-      const report = await api.getStatsReport();
+      // 1. KPI 报告 + 运维账本
+      const [report, ops] = await Promise.all([
+        api.getStatsReport().catch(() => null),
+        api.getOpsAnalytics().catch(() => null),
+      ]);
       if (report) {
         setKpi((prev) => ({
           totalTokens: report.totalTokens ?? prev.totalTokens,
@@ -197,21 +199,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           avgTps: report.avgSpeedTps ?? prev.avgTps,
           avgTtftMs: report.avgTtftMs ?? prev.avgTtftMs,
         }));
-        const traffic = (report as any).recentTraffic;
-        if (Array.isArray(traffic) && traffic.length > 0) {
-          const mapped = [...traffic]
-            .slice(0, 16)
-            .reverse()
-            .map((r: any) => {
-              const tStr = String(r.timeStr || r.time || '-');
-              return {
-                time: tStr.includes(' ') ? tStr.split(' ')[1] : tStr,
-                tokens: Number(r.promptTokens || 0) + Number(r.cachedTokens || 0) + Number(r.completionTokens || 0),
-                tps: Number(r.tokensPerSecond || 0),
-              };
-            });
-          setPulseBars(mapped);
-        }
+      }
+      if (ops) {
+        setOpsReport(ops);
       }
 
       // 2. 宿主与账号绑定关联 (免活跃状态检测)
@@ -584,10 +574,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
     }
   };
 
-  // 双同心环参数 (r1=46 Claude外环, r2=34 Gemini内环)
   const claudePoolPct = poolStats.claudePct;
   const geminiPoolPct = poolStats.geminiPct;
-
 
   return (
     <div className="w-full max-w-[1400px] mx-auto px-4 py-3 flex flex-col gap-3 select-none animate-in fade-in-30 duration-200">
@@ -707,8 +695,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
       {/* ============================================================== */}
       {/* 【第二层：7 + 5 非对称核心指挥区】                               */}
-      {/* 左 7 列：深空黑多端切号中心 + Electrys 粒子能量电池               */}
-      {/* 右 5 列：08 FinPoint 风格 180° 半圆弧形分段仪表盘                */}
+      {/* 左 7 列：深邃快捷切号中心 + 当前账号双池配额进度条               */}
+      {/* 右 5 列：最近切号与运维动态账本                                  */}
       {/* ============================================================== */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
         {/* 左卡 (7 cols)：缎面石墨/深邃 OLED 黑曜石快捷多端切号中心 Hero 卡 */}
@@ -758,7 +746,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             </div>
 
 
-            {/* 当前绑定账号 + Electrys 发光粒子能量电池槽 */}
+            {/* 当前绑定账号 + 简洁双池配额进度条 */}
             <div className="p-3 rounded-xl border border-white/10 bg-white/[0.04] flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1 flex flex-col gap-2">
                 <div className="flex items-center gap-1.5">
@@ -780,41 +768,27 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                   </span>
                 </div>
 
-                {/* Electrys 发光粒子能量电池槽 (Claude 紫绿粒子 + Gemini 青蓝粒子) */}
-                <div className={`grid ${hideClaudeQuota ? 'grid-cols-1' : 'grid-cols-2'} gap-3 text-[9px] font-mono`}>
+                {/* 简洁高对比度双池配额进度条 */}
+                <div className={`grid ${hideClaudeQuota ? 'grid-cols-1' : 'grid-cols-2'} gap-3 text-[10px] font-mono`}>
                   {[
-                    ...(!hideClaudeQuota ? [{ name: 'Claude', pct: currentHostAcc.claude, dotColor: '#a855f7', glow: 'rgba(168,85,247,0.65)', textCls: 'text-purple-300' }] : []),
-                    { name: 'Gemini', pct: currentHostAcc.gemini, dotColor: '#34d399', glow: 'rgba(52,211,153,0.65)', textCls: 'text-emerald-300' },
+                    ...(!hideClaudeQuota ? [{ name: 'Claude', pct: currentHostAcc.claude, barCls: 'bg-purple-400', textCls: 'text-purple-300' }] : []),
+                    { name: 'Gemini', pct: currentHostAcc.gemini, barCls: 'bg-emerald-400', textCls: 'text-emerald-300' },
                   ].map((b) => {
-                    const activeCols = b.pct === null ? 0 : Math.round((b.pct / 100) * 12);
+                    const clamped = b.pct === null ? 0 : Math.max(0, Math.min(100, b.pct));
+                    const barColor = b.pct !== null && b.pct < 30 ? 'bg-amber-400' : b.barCls;
                     return (
                       <div key={b.name} className="flex flex-col gap-1">
                         <div className="flex items-center justify-between">
                           <span className={`font-semibold ${b.textCls}`}>{b.name}</span>
-                          <span className="font-bold text-white">{b.pct === null ? tUi(lang, 'quota_pending_refresh') : `${b.pct}%`}</span>
+                          <span className="font-bold text-white tabular-nums">
+                            {b.pct === null ? tUi(lang, 'quota_pending_refresh') : `${b.pct}%`}
+                          </span>
                         </div>
-                        <div className="h-5 rounded-md bg-black/50 border border-white/10 px-1.5 py-1 grid grid-cols-12 gap-0.5 items-center">
-                          {Array.from({ length: 12 }, (_, colIdx) => {
-                            const isLit = colIdx < activeCols;
-                            return (
-                              <div key={colIdx} className="flex flex-col gap-0.5 items-center justify-center">
-                                <span
-                                  className="w-1 h-1 rounded-full transition-all"
-                                  style={{
-                                    backgroundColor: isLit ? b.dotColor : 'rgba(255,255,255,0.08)',
-                                    boxShadow: isLit ? `0 0 4px ${b.glow}` : 'none',
-                                  }}
-                                />
-                                <span
-                                  className="w-1 h-1 rounded-full transition-all"
-                                  style={{
-                                    backgroundColor: isLit ? b.dotColor : 'rgba(255,255,255,0.08)',
-                                    opacity: isLit ? 0.85 : 1,
-                                  }}
-                                />
-                              </div>
-                            );
-                          })}
+                        <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            style={{ width: `${clamped}%` }}
+                            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                          />
                         </div>
                       </div>
                     );
@@ -898,302 +872,231 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           </div>
         </section>
 
-        {/* 右卡 (5 cols)：08 FinPoint 风格 180° 半圆弧形分段仪表盘 */}
+        {/* 右卡 (5 cols)：最近切号与运维动态账本 */}
         <section className="md:col-span-5 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 flex flex-col justify-between shadow-xs relative overflow-hidden">
-          <div className="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-gray-100 dark:border-white/5">
             <span className="text-xs font-bold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <Gauge className="w-3.5 h-3.5 text-purple-500" />
-              <span>{tUi(lang, 'dash_global_pools')}</span>
+              <History className="w-3.5 h-3.5 text-blue-500" />
+              <span>{tUi(lang, 'dash_recent_switches')}</span>
             </span>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-semibold font-mono">
-              {poolStats.availableCount} / {poolStats.totalCount} {tUi(lang, 'dash_avail_short')}
-            </span>
-          </div>
-
-          {/* 180° 半圆弧形分段仪表盘 */}
-          {(() => {
-            const total = Math.max(poolStats.totalCount, 1);
-            const r = 56;
-            const halfC = Math.PI * r;
-            const okLen = (poolStats.healthyCount / total) * halfC;
-            const warnLen = (poolStats.warningCount / total) * halfC;
-            const banLen = (poolStats.bannedCount / total) * halfC;
-            return (
-              <div className="flex flex-col items-center justify-center my-1">
-                <div className="relative w-[176px] h-[94px] flex items-end justify-center">
-                  <svg viewBox="0 0 140 78" className="w-full h-full overflow-visible">
-                    <path
-                      d="M 14 70 A 56 56 0 0 1 126 70"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="10"
-                      strokeLinecap="round"
-                      className="text-gray-100 dark:text-white/[0.06]"
-                    />
-                    {okLen > 0 && (
-                      <path
-                        d="M 14 70 A 56 56 0 0 1 126 70"
-                        fill="none"
-                        stroke="#10b981"
-                        strokeWidth="10"
-                        strokeLinecap="round"
-                        strokeDasharray={`${okLen} ${halfC}`}
-                      />
-                    )}
-                    {warnLen > 0 && (
-                      <path
-                        d="M 14 70 A 56 56 0 0 1 126 70"
-                        fill="none"
-                        stroke="#f59e0b"
-                        strokeWidth="10"
-                        strokeDasharray={`${warnLen} ${halfC}`}
-                        strokeDashoffset={-okLen}
-                      />
-                    )}
-                    {banLen > 0 && (
-                      <path
-                        d="M 14 70 A 56 56 0 0 1 126 70"
-                        fill="none"
-                        stroke="#f43f5e"
-                        strokeWidth="10"
-                        strokeDasharray={`${banLen} ${halfC}`}
-                        strokeDashoffset={-(okLen + warnLen)}
-                      />
-                    )}
-                  </svg>
-                  <div className="absolute bottom-1 flex flex-col items-center">
-                    <span className="text-2xl font-black font-mono text-gray-900 dark:text-zinc-100 leading-none">
-                      {poolStats.availableCount}
-                      <span className="text-xs text-gray-400 font-semibold">/{poolStats.totalCount}</span>
-                    </span>
-                    <span className="text-[9px] text-gray-400 font-medium mt-1">
-                      {tUi(lang, 'dash_avail_accounts')}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 mt-1.5 text-[9.5px] font-mono">
-                  {!hideClaudeQuota && (
-                    <span className="px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-600 dark:text-purple-400 font-semibold">
-                      Claude {claudePoolPct}%
-                    </span>
-                  )}
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
-                    Gemini {geminiPoolPct}%
-                  </span>
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* 4 态健康微卡 */}
-          <div className="grid grid-cols-4 gap-1.5 text-center pt-2 border-t border-gray-100 dark:border-white/5">
-            <div className="py-1 rounded-lg bg-emerald-500/[0.08]">
-              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ok')}</span>
-              <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400">{poolStats.healthyCount}</span>
-            </div>
-            <div className="py-1 rounded-lg bg-amber-500/[0.08]">
-              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_warn')}</span>
-              <span className="text-xs font-bold font-mono text-amber-500">{poolStats.warningCount}</span>
-            </div>
-            <div className="py-1 rounded-lg bg-rose-500/[0.08]">
-              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_ban')}</span>
-              <span className="text-xs font-bold font-mono text-rose-500">{poolStats.bannedCount}</span>
-            </div>
-            <div className="py-1 rounded-lg bg-gray-100/80 dark:bg-white/[0.04]">
-              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'dash_status_off')}</span>
-              <span className="text-xs font-bold font-mono text-gray-400">{poolStats.disabledCount}</span>
+            <div className="flex items-center gap-1.5 text-[9.5px] font-mono">
+              <span className="px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold">
+                {tUi(lang, 'ops_total_switches')} {opsReport?.totalSwitches ?? 0}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                {tUi(lang, 'ops_auto_switches')} {opsReport?.autoSwitches ?? 0}
+              </span>
             </div>
           </div>
-        </section>
-      </div>
 
-      {/* ============================================================== */}
-      {/* 【第三层：6 + 6 底部态势感知区】                                 */}
-      {/* 左 6 列：16 柱真实等化器脉冲频谱 | 右 6 列：倒计时格式化与切入    */}
-      {/* ============================================================== */}
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
-        {/* 左卡 (6 cols)：16 根真实等化器脉冲频谱柱 (支持悬停看单笔详情) */}
-        <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-3.5 shadow-xs flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5">
-            <span className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <TrendingUp className="w-3.5 h-3.5 text-indigo-500" />
-              <span>{tUi(lang, 'dash_equalizer')}</span>
-            </span>
-            <span className="text-[9.5px] font-mono text-indigo-600 dark:text-indigo-400 font-semibold">
-              {hoveredBarIdx !== null && pulseBars[hoveredBarIdx]
-                ? `${pulseBars[hoveredBarIdx].time} · ${(pulseBars[hoveredBarIdx].tokens / 1000).toFixed(1)}K · ${pulseBars[hoveredBarIdx].tps.toFixed(0)} t/s`
-                : `${tUi(lang, 'dash_recent_reqs')} ${pulseBars.length || 16} ${tUi(lang, 'stats_unit_reqs')}`}
-            </span>
-          </div>
-
-          <div
-            className="h-24 w-full flex items-end gap-1.5 px-1 pt-2"
-            onMouseLeave={() => setHoveredBarIdx(null)}
-          >
-            {(() => {
-              const bars =
-                pulseBars.length > 0
-                  ? pulseBars
-                  : Array.from({ length: 16 }, (_, i) => ({ time: `${String(i).padStart(2, '0')}:00`, tokens: 0, tps: 0 }));
-              const nonZero = bars.filter((b) => b.tokens > 0).map((b) => b.tokens);
-              const maxTok = Math.max(...nonZero, 1);
-              const minTok = nonZero.length > 1 ? Math.min(...nonZero) : 0;
-              const span = Math.max(maxTok - minTok, maxTok * 0.25, 1);
-              return bars.map((bar, idx) => {
-                const rel = bar.tokens > 0 ? (bar.tokens - minTok * 0.85) / span : 0;
-                const hPct = bar.tokens > 0 ? Math.min(100, Math.max(20, rel * 88 + 14)) : 10;
-                const isHov = hoveredBarIdx === idx;
-                const colorCls =
-                  bar.tokens === 0
-                    ? 'bg-gray-100 dark:bg-white/[0.05]'
-                    : isHov
-                    ? 'bg-gradient-to-t from-rose-500 to-amber-400 scale-x-110 shadow-sm'
-                    : bar.tps >= 120
-                    ? 'bg-gradient-to-t from-emerald-500 to-teal-300'
-                    : bar.tps >= 60
-                    ? 'bg-gradient-to-t from-sky-500 to-indigo-400'
-                    : 'bg-gradient-to-t from-amber-500 to-rose-400';
-                return (
-                  <div
-                    key={idx}
-                    onMouseEnter={() => setHoveredBarIdx(idx)}
-                    title={
-                      bar.tokens > 0
-                        ? `${bar.time} · ${(bar.tokens / 1000).toFixed(1)}K tokens · ${bar.tps.toFixed(0)} tok/s`
-                        : bar.time
-                    }
-                    className="flex-1 h-full flex flex-col justify-end items-center cursor-pointer"
-                  >
+          <div className="flex-1 flex flex-col justify-center py-2 min-h-[148px]">
+            {opsReport && opsReport.recentSwitches.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                {opsReport.recentSwitches.slice(0, 5).map((ev) => {
+                  const ts = new Date(ev.tsMs);
+                  const hh = String(ts.getHours()).padStart(2, '0');
+                  const mm = String(ts.getMinutes()).padStart(2, '0');
+                  const triggerLabel =
+                    ev.trigger === 'auto_rate_limit'
+                      ? tUi(lang, 'ops_trigger_rate_limit')
+                      : ev.trigger === 'auto_quota'
+                      ? tUi(lang, 'ops_trigger_quota')
+                      : ev.trigger === 'smart'
+                      ? tUi(lang, 'ops_trigger_smart')
+                      : tUi(lang, 'ops_trigger_manual');
+                  const badgeCls =
+                    ev.trigger === 'auto_rate_limit'
+                      ? 'bg-rose-500/12 text-rose-600 dark:text-rose-400'
+                      : ev.trigger === 'auto_quota'
+                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                      : ev.trigger === 'smart'
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-blue-500/12 text-blue-600 dark:text-blue-400';
+                  return (
                     <div
-                      style={{ height: `${hPct}%` }}
-                      className={`w-full rounded-full transition-all duration-200 ${colorCls}`}
-                    />
-                  </div>
-                );
-              });
-            })()}
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] font-mono text-gray-400 pt-1 border-t border-gray-100 dark:border-white/5">
-            <span>{pulseBars[0]?.time || '00:00'}</span>
-            <div className="flex items-center gap-2">
-              <span className="flex items-center gap-1" title="≥ 120 tok/s"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />{tUi(lang, 'equalizer_fast')}</span>
-              <span className="flex items-center gap-1" title="60–119 tok/s"><span className="w-1.5 h-1.5 rounded-full bg-sky-400" />{tUi(lang, 'equalizer_med')}</span>
-              <span className="flex items-center gap-1" title="< 60 tok/s"><span className="w-1.5 h-1.5 rounded-full bg-amber-400" />{tUi(lang, 'equalizer_slow')}</span>
-            </div>
-            <span>{pulseBars[pulseBars.length - 1]?.time || tUi(lang, 'dash_now')}</span>
-          </div>
-        </section>
-
-        {/* 右卡 (6 cols)：备用账号配额池（客观呈现各账号当前可用配额） */}
-        <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-3.5 shadow-xs flex flex-col justify-between gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-gray-100 dark:border-white/5">
-            <span className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5 shrink-0">
-              <Clock className="w-3.5 h-3.5 text-emerald-500" />
-              <span>{tUi(lang, 'dash_reserve_accounts')}</span>
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06] border border-gray-200/50 dark:border-white/[0.04]">
-                {([
-                  { id: 'max-quota', key: 'strategy_max_quota_short' },
-                  { id: 'expiring-soon', key: 'strategy_expiring_soon_short' },
-                  { id: 'tier-first', key: 'strategy_tier_first_short' },
-                  { id: 'least-used', key: 'strategy_least_used_short' },
-                ] as const).map((s) => (
-                  <button
-                    key={s.id}
-                    onClick={() => handleSelectPickStrategy(s.id)}
-                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold transition-all cursor-pointer ${
-                      pickStrategy === s.id
-                        ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-2xs dark:ring-1 dark:ring-white/[0.08]'
-                        : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    {tUi(lang, s.key)}
-                  </button>
-                ))}
-              </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06] border border-gray-200/50 dark:border-white/[0.04]">
-                {([
-                  { id: 'balanced', label: tUi(lang, 'pool_balanced') },
-                  { id: 'claude', label: 'Claude' },
-                  { id: 'gemini', label: 'Gemini' },
-                ] as const).map((s) => (
-                  <button
-                    key={s.id}
-                    onClick={() => handleSelectPoolPreference(s.id)}
-                    className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold transition-all cursor-pointer ${
-                      recommendStrategy === s.id
-                        ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 shadow-2xs dark:ring-1 dark:ring-white/[0.08]'
-                        : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5 flex-1 justify-center">
-            {(() => {
-              const sorted = getRecommendedAccounts();
-              return sorted.slice(0, 3).map((acc) => {
-                return (
-                  <div
-                    key={acc.email}
-                    className="px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 transition-all bg-gray-50/90 dark:bg-white/[0.03] border-gray-100/80 dark:border-white/[0.05]"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {acc.status === 'warning' ? (
-                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[10.5px] font-bold text-gray-900 dark:text-zinc-100 truncate">
-                            {acc.email}
-                          </span>
-                          <span
-                            className={`px-1 py-[1px] text-[10px] font-bold rounded border shrink-0 leading-tight ${
-                              acc.tier === 'ULTRA'
-                                ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
-                                : acc.tier === 'PRO'
-                                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-400/30'
-                                : acc.tier === 'ENTERPRISE'
-                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/30'
-                                : 'bg-gray-500/10 text-gray-500 dark:text-zinc-400 border-gray-400/25'
-                            }`}
-                          >
-                            {acc.tier}
-                          </span>
-                        </div>
-                        <div className="text-[9px] font-mono text-gray-400 flex items-center gap-1.5 mt-0.5">
-                          {!hideClaudeQuota && <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>}
-                          <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
-                          <span className="px-1.5 py-[1px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
-                            {acc.reset
-                              ? formatResetCountdown(acc.reset)
-                              : tUi(lang, 'quota_pending_refresh')}
-                          </span>
-                        </div>
+                      key={ev.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100/80 dark:border-white/[0.05] text-[10px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${ev.success ? 'bg-emerald-500' : 'bg-rose-500'}`}
+                          title={ev.success ? tUi(lang, 'ops_success') : (ev.errorMessage || tUi(lang, 'ops_failed'))}
+                        />
+                        <span className="font-mono text-gray-400 dark:text-zinc-500 shrink-0 tabular-nums">{hh}:{mm}</span>
+                        <span className="truncate text-gray-800 dark:text-zinc-200 font-medium">
+                          {ev.fromEmail || '—'}
+                          <ArrowRight className="w-2.5 h-2.5 inline mx-0.5 opacity-60" />
+                          {ev.toEmail || '—'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`px-1.5 py-[1px] rounded text-[9px] font-semibold ${badgeCls}`}>
+                          {triggerLabel}
+                        </span>
+                        <span className="font-mono text-[9.5px] text-gray-400 dark:text-zinc-500 tabular-nums">
+                          {ev.durationMs}ms
+                        </span>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center py-8 text-center text-gray-400 dark:text-zinc-500">
+                <History className="w-6 h-6 opacity-40 mb-1.5" />
+                <span className="text-[11px]">{tUi(lang, 'dash_no_switches_yet')}</span>
+              </div>
+            )}
+          </div>
 
-                    <button
-                      onClick={() => handleSwitchAccount(acc.email)}
-                      className="px-2.5 py-1 rounded-lg text-[9.5px] font-bold transition-colors shrink-0 cursor-pointer bg-gray-100 hover:bg-gray-900 hover:text-white dark:bg-white/[0.06] dark:hover:bg-white dark:hover:text-gray-950 text-gray-700 dark:text-zinc-300"
-                    >
-                      {tUi(lang, 'dash_use_account')}
-                    </button>
-                  </div>
-                );
-              });
-            })()}
+          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-gray-100 dark:border-white/5 text-center">
+            <div className="py-1 rounded-lg bg-emerald-500/[0.08]">
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'ops_avg_duration')}</span>
+              <span className="text-xs font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {opsReport ? `${Math.round(opsReport.avgSwitchDurationMs)}ms` : '--'}
+              </span>
+            </div>
+            <div className="py-1 rounded-lg bg-amber-500/[0.08]">
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'ops_auto_switches')}</span>
+              <span className="text-xs font-bold font-mono text-amber-500 tabular-nums">
+                {opsReport?.autoSwitches ?? 0}
+              </span>
+            </div>
+            <div className={`py-1 rounded-lg ${(opsReport?.rateLimitEvents ?? 0) > 0 ? 'bg-rose-500/[0.08]' : 'bg-gray-100/80 dark:bg-white/[0.04]'}`}>
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 block">{tUi(lang, 'ops_rate_limits')}</span>
+              <span className={`text-xs font-bold font-mono tabular-nums ${(opsReport?.rateLimitEvents ?? 0) > 0 ? 'text-rose-500' : 'text-gray-400'}`}>
+                {opsReport?.rateLimitEvents ?? 0}
+              </span>
+            </div>
           </div>
         </section>
       </div>
+
+      {/* ============================================================== */}
+      {/* 【第三层：12 列全宽备用账号配额池 + 掉电预计】                   */}
+      {/* ============================================================== */}
+      <section className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-100 dark:border-white/5">
+          <span className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5 shrink-0">
+            <Clock className="w-3.5 h-3.5 text-emerald-500" />
+            <span>{tUi(lang, 'dash_reserve_accounts')}</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06] border border-gray-200/50 dark:border-white/[0.04]">
+              {([
+                { id: 'max-quota', key: 'strategy_max_quota_short' },
+                { id: 'expiring-soon', key: 'strategy_expiring_soon_short' },
+                { id: 'tier-first', key: 'strategy_tier_first_short' },
+                { id: 'least-used', key: 'strategy_least_used_short' },
+              ] as const).map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => handleSelectPickStrategy(s.id)}
+                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold transition-all cursor-pointer ${
+                    pickStrategy === s.id
+                      ? 'bg-white dark:bg-zinc-800 text-blue-600 dark:text-blue-400 shadow-2xs dark:ring-1 dark:ring-white/[0.08]'
+                      : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {tUi(lang, s.key)}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06] border border-gray-200/50 dark:border-white/[0.04]">
+              {([
+                { id: 'balanced', label: tUi(lang, 'pool_balanced') },
+                { id: 'claude', label: 'Claude' },
+                { id: 'gemini', label: 'Gemini' },
+              ] as const).map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => handleSelectPoolPreference(s.id)}
+                  className={`px-1.5 py-0.5 rounded-md text-[9px] font-semibold transition-all cursor-pointer ${
+                    recommendStrategy === s.id
+                      ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 shadow-2xs dark:ring-1 dark:ring-white/[0.08]'
+                      : 'text-gray-500 dark:text-zinc-400 hover:text-gray-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+          {(() => {
+            const healthByEmail = new Map(
+              (opsReport?.accountHealth ?? []).map((h) => [h.email.toLowerCase(), h])
+            );
+            const sorted = getRecommendedAccounts();
+            return sorted.slice(0, 5).map((acc) => {
+              const health = healthByEmail.get(acc.email.toLowerCase());
+              const etaH =
+                recommendStrategy === 'claude'
+                  ? health?.estClaudeHoursLeft ?? null
+                  : recommendStrategy === 'gemini'
+                  ? health?.estGeminiHoursLeft ?? null
+                  : health?.estGeminiHoursLeft ?? health?.estClaudeHoursLeft ?? null;
+              return (
+                <div
+                  key={acc.email}
+                  className="px-3 py-2 rounded-xl border flex items-center justify-between gap-3 transition-all bg-gray-50/90 dark:bg-white/[0.03] border-gray-100/80 dark:border-white/[0.05]"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {acc.status === 'warning' ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[11px] font-bold text-gray-900 dark:text-zinc-100 truncate">
+                          {acc.email}
+                        </span>
+                        <span
+                          className={`px-1 py-[1px] text-[9.5px] font-bold rounded border shrink-0 leading-tight ${
+                            acc.tier === 'ULTRA'
+                              ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
+                              : acc.tier === 'PRO'
+                              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-400/30'
+                              : acc.tier === 'ENTERPRISE'
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/30'
+                              : 'bg-gray-500/10 text-gray-500 dark:text-zinc-400 border-gray-400/25'
+                          }`}
+                        >
+                          {acc.tier}
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] font-mono text-gray-500 dark:text-zinc-400 flex flex-wrap items-center gap-2 mt-1">
+                        {!hideClaudeQuota && (
+                          <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>
+                        )}
+                        <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
+                        <span className="px-1.5 py-[1px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                          {acc.reset ? formatResetCountdown(acc.reset) : tUi(lang, 'quota_pending_refresh')}
+                        </span>
+                        {etaH !== null && etaH !== undefined && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {tUi(lang, 'ops_eta_short', { hrs: etaH >= 10 ? etaH.toFixed(0) : etaH.toFixed(1) })}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => handleSwitchAccount(acc.email)}
+                    className="px-2.5 py-1 rounded-lg text-[9.5px] font-bold transition-colors shrink-0 cursor-pointer bg-gray-200/80 hover:bg-gray-900 hover:text-white dark:bg-white/[0.08] dark:hover:bg-white dark:hover:text-gray-950 text-gray-700 dark:text-zinc-200"
+                  >
+                    {tUi(lang, 'dash_use_account')}
+                  </button>
+                </div>
+              );
+            });
+          })()}
+        </div>
+      </section>
     </div>
   );
 };

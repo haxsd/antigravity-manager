@@ -7,6 +7,7 @@ mod updater;
 mod windows_autostart;
 
 use am_core::config::{AppConfig, UiStateConfig};
+use am_core::ops_log::OpsAnalyticsReport;
 use am_core::stats::{self, LocalUsageReport, MasterAnalyticsReport, UsageRange};
 use am_core::storage::backup::ImportReport;
 use am_core::types::{AccountView, ActiveHostStatus, QuotaSummary};
@@ -30,6 +31,19 @@ async fn get_stats_report(
     .await
     .map_err(|e| format!("Task join error: {}", e))?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_ops_analytics(
+    state: tauri::State<'_, AntigravityManager>,
+    start_ts_ms: Option<i64>,
+    end_ts_ms: Option<i64>,
+) -> Result<OpsAnalyticsReport, String> {
+    let manager = state.inner().clone();
+    tokio::task::spawn_blocking(move || manager.get_ops_analytics(start_ts_ms, end_ts_ms))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -531,9 +545,13 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn prune_logs(_days: Option<u32>) -> Result<usize, String> {
-    // 纯本地只读与安全原则：保留核心摘要，清理临时导出缓存
-    Ok(0)
+fn prune_logs(
+    state: tauri::State<'_, AntigravityManager>,
+    days: Option<u32>,
+) -> Result<usize, String> {
+    state
+        .prune_ops_logs(days.unwrap_or(30))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -737,6 +755,7 @@ pub fn run() {
         .on_window_event(handle_window_event)
         .invoke_handler(tauri::generate_handler![
             get_stats_report,
+            get_ops_analytics,
             get_local_recorded_usage,
             get_active_hosts,
             get_accounts,

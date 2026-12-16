@@ -209,6 +209,13 @@ impl CoreDaemonService {
                 cfg.trigger_on_rate_limit && self.is_account_rate_limited(&current_account.email);
 
             if is_exhausted || is_rate_limited {
+                let trigger_kind = if is_rate_limited && !is_exhausted {
+                    "auto_rate_limit"
+                } else if is_rate_limited {
+                    "auto_rate_limit"
+                } else {
+                    "auto_quota"
+                };
                 let trigger_reason = if is_rate_limited && !is_exhausted {
                     format!(
                         "Client active account {} hit rate limit (429)",
@@ -252,7 +259,13 @@ impl CoreDaemonService {
                     {
                         Ok(_) => {
                             info!("Auto-switching client to {}", candidate_email);
-                            match manager.switch_account(&candidate.id, false) {
+                            match manager.switch_account_with_meta(
+                                &candidate.id,
+                                false,
+                                trigger_kind,
+                                Some(trigger_reason.clone()),
+                                |_| {},
+                            ) {
                                 Ok(switched) => {
                                     switched_account = Some(switched);
                                     break;
@@ -506,11 +519,23 @@ impl CoreDaemonService {
                     acc.quota = Some(summary);
                     acc.token.project_id = pid;
                     let _ = self.storage.save_account(&acc);
+                    crate::AntigravityManager::from_arcs(
+                        Arc::clone(&self.storage),
+                        Arc::clone(&self.oauth),
+                        Arc::clone(&self.quota_client),
+                    )
+                    .record_quota_snapshot_for_account(&acc, false);
                 }
                 crate::quota::QuotaFetchResult::TransientError(msg) => {
                     if is_rate_limit_error(&msg) {
                         warn!("Quota poll hit rate limit for {}: {}", acc.email, msg);
                         self.mark_rate_limited(&acc.email);
+                        crate::AntigravityManager::from_arcs(
+                            Arc::clone(&self.storage),
+                            Arc::clone(&self.oauth),
+                            Arc::clone(&self.quota_client),
+                        )
+                        .record_quota_snapshot_for_account(&acc, true);
                     }
                 }
                 crate::quota::QuotaFetchResult::NeedDisable { .. } => {}

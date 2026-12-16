@@ -10,23 +10,14 @@ const dictionaries: Record<string, UiDictionary> = {
 };
 
 const packLoaders: Record<string, () => Promise<{ default: UiDictionary }>> = {
-  'zh-TW': () => import('./packs/zh-TW.json'),
   ja: () => import('./packs/ja.json'),
-  ko: () => import('./packs/ko.json'),
   ru: () => import('./packs/ru.json'),
-  es: () => import('./packs/es.json'),
-  pt: () => import('./packs/pt.json'),
-  tr: () => import('./packs/tr.json'),
-  vi: () => import('./packs/vi.json'),
-  ar: () => import('./packs/ar.json'),
-  my: () => import('./packs/my.json'),
 };
 
 const loadingPromises = new Map<string, Promise<void>>();
 
 /**
- * 按需异步加载非默认 UI 语言包（仅 zh/en 共 ~39KB 同步常驻），
- * 避免 12 份语言全量进入 JS 堆内存。
+ * 按需异步加载非默认 UI 语言包（zh/en 同步常驻，ru/ja 按需加载）。
  */
 export function ensureUiLocaleLoaded(lang: string): Promise<void> {
   if (dictionaries[lang]) {
@@ -64,11 +55,7 @@ export function tUi(lang: string, key: string, params?: Record<string, string | 
 
   let text = dictionaries[lang]?.[key];
   if (!text) {
-    if (lang === 'zh-TW') {
-      text = dictionaries['zh-TW']?.[key] || dictionaries.zh[key];
-    } else {
-      text = dictionaries.en[key] || dictionaries.zh[key] || key;
-    }
+    text = dictionaries.en[key] || dictionaries.zh[key] || key;
   }
 
   if (params && text) {

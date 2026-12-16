@@ -578,17 +578,11 @@ struct TrayMenuTexts {
 
 fn tray_menu_texts(lang: &str) -> TrayMenuTexts {
     match lang {
-        "zh" | "zh-CN" => TrayMenuTexts {
+        "zh" | "zh-CN" | "zh-TW" => TrayMenuTexts {
             open_main: "打开主工作台",
             toggle_mini: "打开悬浮小窗",
             refresh_all: "🔄 刷新全量账号配额",
             quit: "退出 Antigravity Manager",
-        },
-        "zh-TW" => TrayMenuTexts {
-            open_main: "開啟主工作台",
-            toggle_mini: "開啟懸浮小窗",
-            refresh_all: "🔄 重新整理全量帳號配額",
-            quit: "結束 Antigravity Manager",
         },
         "ja" => TrayMenuTexts {
             open_main: "メイン画面を開く",
@@ -596,53 +590,11 @@ fn tray_menu_texts(lang: &str) -> TrayMenuTexts {
             refresh_all: "🔄 全アカウントのクォータを更新",
             quit: "Antigravity Manager を終了",
         },
-        "ko" => TrayMenuTexts {
-            open_main: "메인 스튜디오 열기",
-            toggle_mini: "미니 팝오버 열기",
-            refresh_all: "🔄 전체 할당량 새로고침",
-            quit: "Antigravity Manager 종료",
-        },
         "ru" => TrayMenuTexts {
             open_main: "Открыть главное окно",
             toggle_mini: "Открыть мини-окно",
             refresh_all: "🔄 Обновить все квоты",
             quit: "Выйти из Antigravity Manager",
-        },
-        "es" => TrayMenuTexts {
-            open_main: "Abrir ventana principal",
-            toggle_mini: "Abrir ventana flotante",
-            refresh_all: "🔄 Actualizar todas las cuotas",
-            quit: "Salir de Antigravity Manager",
-        },
-        "pt" => TrayMenuTexts {
-            open_main: "Abrir janela principal",
-            toggle_mini: "Abrir janela flutuante",
-            refresh_all: "🔄 Atualizar todas as cotas",
-            quit: "Sair do Antigravity Manager",
-        },
-        "tr" => TrayMenuTexts {
-            open_main: "Ana Pencereyi Aç",
-            toggle_mini: "Mini Pencereyi Aç",
-            refresh_all: "🔄 Tüm Kotaları Yenile",
-            quit: "Antigravity Manager'dan Çık",
-        },
-        "vi" => TrayMenuTexts {
-            open_main: "Mở cửa sổ chính",
-            toggle_mini: "Mở cửa sổ nổi",
-            refresh_all: "🔄 Làm mới toàn bộ hạn mức",
-            quit: "Thoát Antigravity Manager",
-        },
-        "ar" => TrayMenuTexts {
-            open_main: "فتح النافذة الرئيسية",
-            toggle_mini: "فتح النافذة المصغرة",
-            refresh_all: "🔄 تحديث جميع الحصص",
-            quit: "إنهاء Antigravity Manager",
-        },
-        "my" => TrayMenuTexts {
-            open_main: "Buka Tetingkap Utama",
-            toggle_mini: "Buka Tetingkap Mini",
-            refresh_all: "🔄 Segar Semula Semua Kuota",
-            quit: "Keluar Antigravity Manager",
         },
         _ => TrayMenuTexts {
             open_main: "Open Main Studio",

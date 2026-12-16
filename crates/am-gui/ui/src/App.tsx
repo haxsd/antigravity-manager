@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } fro
 import { flushSync } from 'react-dom';
 import { Navbar } from './components/navbar/Navbar';
 import { TabId } from './components/navbar/NavMenu';
-import { LangCode } from './i18n/constants';
+import { LangCode, normalizeLangCode } from './i18n/constants';
 import { ensureLocaleLoaded } from './i18n';
 import { api, isTauri, UpdateSnapshot } from './api';
 import { UpdatePopover } from './components/UpdatePopover';
@@ -66,7 +66,7 @@ export function App() {
   themeRef.current = theme;
   const isThemeTransitioningRef = useRef(false);
   const [lang, setLang] = useState<LangCode>(() => {
-    return (localStorage.getItem('am_language') as LangCode) || 'zh';
+    return normalizeLangCode(localStorage.getItem('am_language'));
   });
   const [localeVersion, setLocaleVersion] = useState(0);
   const [updateState, setUpdateState] = useState<UpdateSnapshot | null>(null);
@@ -140,7 +140,7 @@ export function App() {
         setTheme(e.newValue);
       }
       if (e.key === 'am_language' && e.newValue) {
-        setLang(e.newValue as LangCode);
+        setLang(normalizeLangCode(e.newValue));
       }
     };
     window.addEventListener('storage', onStorage);
@@ -163,7 +163,7 @@ export function App() {
       import('@tauri-apps/api/event').then(async ({ listen }) => {
         const offPrefs = await listen<{ lang?: string; theme?: string }>('tray://prefs-synced', (evt) => {
           if (evt.payload?.lang) {
-            setLang(evt.payload.lang as LangCode);
+            setLang(normalizeLangCode(evt.payload.lang));
           }
           // 过滤自身发起的主题广播回声，避免打断正在执行的 View Transition
           if (
@@ -258,7 +258,7 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.documentElement.dir = 'ltr';
     let cancelled = false;
     void ensureLocaleLoaded(lang).then(() => {
       if (!cancelled) setLocaleVersion((v) => v + 1);
