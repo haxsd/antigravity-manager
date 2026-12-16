@@ -126,7 +126,28 @@ fn workspace_root_rejects_only_os_roots() {
         }
     }
     #[cfg(not(windows))]
-    assert!(validate_workspace_root("/").is_err());
+    {
+        assert!(validate_workspace_root("/").is_err());
+        if Path::new("/etc").is_dir() {
+            assert!(validate_workspace_root("/etc").is_err());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for protected in [
+            "/private",
+            "/private/etc",
+            "/private/var",
+            "/private/var/db",
+        ] {
+            if Path::new(protected).is_dir() {
+                assert!(
+                    validate_workspace_root(protected).is_err(),
+                    "macOS protected path must be rejected: {protected}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

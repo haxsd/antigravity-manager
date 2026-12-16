@@ -72,16 +72,57 @@ const OS_PROTECTED_ROOTS: &[&str] = &[
     "perflogs",
 ];
 
-#[cfg(not(windows))]
-const OS_PROTECTED_ROOTS: &[&str] = &[
-    "proc", "sys", "dev", "etc", "usr", "bin", "sbin", "boot", "library", "system", "private",
+#[cfg(any(not(windows), test))]
+const POSIX_PROTECTED_ROOTS: &[&str] = &[
+    "proc", "sys", "dev", "etc", "usr", "bin", "sbin", "boot", "library", "system",
 ];
 
-fn first_normal_component(path: &Path) -> Option<String> {
-    path.components().find_map(|c| match c {
-        Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
-        _ => None,
-    })
+fn normal_components_lower(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 判定 POSIX 路径（规范化后的 `Component::Normal` 小写序列）是否位于受保护的系统目录中。
+///
+/// 在 macOS 上 `/tmp` -> `/private/tmp`、`$TMPDIR` -> `/private/var/folders/...` 经 `canonicalize()`
+/// 后都会落入 `/private`。因此不能一刀切封禁 `private`，而是保留对 `/private` 本身、`/private/etc`、
+/// `/private/var/db` 等系统目录的拦截，仅放行 `/private/tmp` 与 per-user 临时区 `/private/var/folders/<bucket>/...`。
+#[cfg(any(not(windows), test))]
+fn is_protected_posix_components(components: &[&str]) -> bool {
+    let Some(&first) = components.first() else {
+        return false;
+    };
+    if first == "private" {
+        return match components.get(1).copied() {
+            Some("tmp") => false,
+            Some("var")
+                if components.get(2).copied() == Some("folders") && components.len() >= 4 =>
+            {
+                false
+            }
+            _ => true,
+        };
+    }
+    POSIX_PROTECTED_ROOTS.contains(&first)
+}
+
+fn is_protected_os_path(resolved: &Path) -> bool {
+    let comps = normal_components_lower(resolved);
+    #[cfg(windows)]
+    {
+        comps
+            .first()
+            .is_some_and(|first| OS_PROTECTED_ROOTS.contains(&first.as_str()))
+    }
+    #[cfg(not(windows))]
+    {
+        let refs: Vec<&str> = comps.iter().map(String::as_str).collect();
+        is_protected_posix_components(&refs)
+    }
 }
 
 /// 加密/密钥类扩展名（无条件拦截）
@@ -156,13 +197,11 @@ pub fn validate_workspace_root(raw: &str) -> Result<PathBuf, PathError> {
             }
         }
     }
-    if let Some(first) = first_normal_component(&resolved) {
-        if OS_PROTECTED_ROOTS.contains(&first.as_str()) {
-            return Err(PathError::InvalidRoot(format!(
-                "{} 位于受保护的系统目录中",
-                resolved.display()
-            )));
-        }
+    if is_protected_os_path(&resolved) {
+        return Err(PathError::InvalidRoot(format!(
+            "{} 位于受保护的系统目录中",
+            resolved.display()
+        )));
     }
     Ok(resolved)
 }
@@ -454,5 +493,44 @@ mod tests {
         assert!(ensure_writable(SecurityProfile::Standard, true).is_err());
         assert!(ensure_writable(SecurityProfile::Standard, false).is_ok());
         assert!(ensure_writable(SecurityProfile::Power, false).is_ok());
+    }
+
+    #[test]
+    fn posix_protected_roots_guard_private_except_temp_roots() {
+        // 系统根目录及其子目录必须继续拦截
+        for blocked in [
+            &["private"][..],
+            &["private", "etc"][..],
+            &["private", "var"][..],
+            &["private", "var", "db"][..],
+            &["private", "var", "root"][..],
+            &["private", "var", "folders"][..],
+            &["etc", "passwd"][..],
+            &["usr", "bin"][..],
+            &["library", "preferences"][..],
+            &["system", "library"][..],
+        ] {
+            assert!(
+                is_protected_posix_components(blocked),
+                "expected blocked posix path: {:?}",
+                blocked
+            );
+        }
+
+        // macOS 标准临时区与普通用户目录必须放行
+        for allowed in [
+            &["private", "tmp"][..],
+            &["private", "tmp", "my-ws"][..],
+            &["private", "var", "folders", "jn", "h2s6", "T", "ws"][..],
+            &["users", "dev", "project"][..],
+            &["home", "dev", "project"][..],
+            &["tmp", "work"][..],
+        ] {
+            assert!(
+                !is_protected_posix_components(allowed),
+                "expected allowed posix path: {:?}",
+                allowed
+            );
+        }
     }
 }
