@@ -5,6 +5,28 @@
 
 ---
 
+## v1.3.3 (2026-12-16)
+
+### 中文
+
+**统计与首页重构 + 切号与配额运维账本 + 精简 4 语言**
+
+- 新增本地运维账本（`ops_ledger.db`）：持久化记录每次手动/智能/自动切号事件（含耗时、触发原因与失败信息）及 5 分钟去重的配额快照，实时统计掉电速率（%/h）、预计可用时长（ETA）与 429 限流次数；设置页清理日志同步清理历史账本。
+- 首页精简去噪：移除实时请求等化器频谱与 180° 仪表盘，改为双池（Gemini / Claude）简洁进度条、最近切号动态与备用账号池余量/ETA 卡片。
+- 统计页升级为五视角（总览 / 运维账本 / 模型分析 / 项目分析 / 流水账本）：移除双同心环、极坐标玫瑰图与战报海报，收编本地用量至流水账本；吞吐/缓存曲线对无采样时段保留真实断点不再补零画横线。
+- 多语言精简为简体中文、英语、俄语、日语 4 种（移除其余 8 份语言包），旧配置语言代码自动回退，托盘菜单与新增运维统计文案 4 语言全量补齐。
+
+### English
+
+**Dashboard & Stats Redesign + Switch/Quota Ops Ledger + Slimmed to 4 Locales**
+
+- Added a local ops ledger (`ops_ledger.db`): persists every manual/smart/auto switch event (with duration, trigger and failure reason) plus 5-minute deduplicated quota snapshots to compute drain rate (%/h), estimated time available (ETA) and 429 rate-limit counts; pruning logs in Settings now also clears the ledger history.
+- Decluttered the Dashboard: removed the live request equalizer spectrum and 180° gauge in favor of clean dual-pool (Gemini / Claude) progress bars, recent switch activity and backup pool headroom/ETA cards.
+- Upgraded Stats into five perspectives (Overview / Ops / Model / Project / Ledger): removed the dual concentric rings, polar rose chart and poster card, folded local usage into the Ledger view, and preserved real `null` gaps instead of zero-filling lines on unsampled periods.
+- Slimmed localization to 4 languages (Simplified Chinese, English, Russian, Japanese), removing the other 8 locale packs, auto-falling back legacy language codes, and completing tray menu and new ops copy across all 4 locales.
+
+---
+
 ## v1.3.2 (2026-12-14)
 
 ### 中文

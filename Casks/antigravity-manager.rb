@@ -1,5 +1,5 @@
 cask "antigravity-manager" do
-  version "1.3.2"
+  version "1.3.3"
   sha256 :no_check
 
   name "Antigravity Manager"
