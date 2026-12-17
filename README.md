@@ -23,7 +23,7 @@
 
 ### 桌面客户端账号调度
 
-- **多账号秒切与指纹隔离**：为每个 Google 账号绑定独立设备指纹，一键切换并重启桌面客户端。
+- **多账号秒切**：一键切换 Google 账号并重启桌面客户端。
 - **双池配额看板**：实时查看每个账号的 Gemini 与 Claude 额度池消耗与重置倒计时。
 - **自动切号**：额度耗尽或触发限流时按策略（剩余额度优先 / 轮询 / 固定顺序）自动切换。
 - **本地用量统计**：直接读取客户端本地会话文件聚合 Token 用量，零 MITM、零网络拦截。
@@ -126,7 +126,7 @@ cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-u
 
 | crate | 职责 |
 |---|---|
-| `crates/am-core` | 账号存储、OAuth、配额、切换引擎、设备指纹、配置、本地用量聚合 |
+| `crates/am-core` | 账号存储、OAuth、配额、切换引擎、配置、本地用量聚合 |
 | `crates/am-bridge` | 远程 MCP 桥接：axum HTTP 服务、OAuth 2.1 授权端、MCP JSON-RPC、三档权限门、目录沙箱、快照与审计、Tailscale Funnel 探测 |
 | `crates/am-cli` | `am` 管理命令行（作为 sidecar 随包发布） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/`）+ React 18 前端（`ui/`） |

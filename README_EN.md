@@ -23,7 +23,7 @@ A multi-account switcher & built-in remote MCP bridge for the **Antigravity desk
 
 ### Desktop Client Account Switching
 
-- **Instant Switching & Fingerprint Isolation**: Bind an independent device fingerprint per Google account and restart the desktop client in one click.
+- **Instant Switching**: Switch Google accounts and restart the desktop client in one click.
 - **Dual-Pool Quota Dashboard**: Track both Gemini and Claude quota pools with live reset countdowns.
 - **Auto-Switch**: Rotate automatically on exhaustion or rate limits by remaining quota, round-robin, or fixed priority.
 - **Local Usage Analytics**: Aggregate token usage straight from the client's local session files — zero MITM, zero traffic interception.
@@ -126,7 +126,7 @@ cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-u
 
 | Crate | Responsibility |
 |---|---|
-| `crates/am-core` | account storage, OAuth, quota, switch engine, device fingerprint, config, local usage aggregation |
+| `crates/am-core` | account storage, OAuth, quota, switch engine, config, local usage aggregation |
 | `crates/am-bridge` | remote MCP bridge: axum HTTP server, OAuth 2.1 endpoints, MCP JSON-RPC, profile gates, sandbox, checkpoints & audit, Tailscale Funnel detection |
 | `crates/am-cli` | `am` CLI (bundled as a Tauri sidecar) |
 | `crates/am-gui` | Tauri v2 shell (`src-tauri/`) + React 18 frontend (`ui/`) |
