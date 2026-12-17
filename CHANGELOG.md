@@ -5,6 +5,32 @@
 
 ---
 
+## v1.3.4 (2026-12-17)
+
+### 中文
+
+**出站指纹与配额刷新收敛 + 本地只读导入主推 + macOS 桥接路径修复**
+
+- 修复 Windows 与跨平台动态指纹探测：基线升级至 `2.41.1` / `cl=1044616450` 并动态生成 OS/Arch，Windows 优先读取本机 `Antigravity.exe` 的 PE 版本号，不再回退过期的 `2.33.0` 兜底。
+- 移除 `.sandbox.googleapis.com` 备用端点，缓存 `loadCodeAssist` 并将并发三连请求改为顺序调用（401/403 短路并间隔 150ms）；OAuth 请求补齐 User-Agent 并收紧客户端回退逻辑，取消盲撞默认客户端 ID。
+- 取消托盘小窗打开时的静默自动刷配额；全量刷新与轮询跳过已禁用账号，加入 60 秒冷却去重与 1.5~3.5 秒随机抖动。
+- 新增账号弹窗主推「官方客户端登录 → 本地只读导入」，内置 OAuth 降为次选备选（重授权场景默认切回 OAuth 标签），并同步更新中/英/日/俄 4 语言包。
+- 下线对 Antigravity 2.x 桌面端无效的独立设备指纹隔离功能（移除相关 UI、CLI、Tauri 命令及 `serviceMachineId` 写入），保留 `types.rs` 的 `device_profile` 字段以兼容旧 `accounts/*.json`。
+- 修复 macOS 远程桥接目录沙箱误拦 `/private/tmp` 与 `/private/var/folders` 的问题，改为精确判定 `/private` 保护目录。
+
+### English
+
+**Outbound Fingerprint & Quota Refresh Hardening + Local Read-Only Import Flow + macOS Bridge Path Fix**
+
+- Fixed dynamic fingerprint detection on Windows and cross-platform: updated the baseline to `2.41.1` / `cl=1044616450` with dynamic OS/Arch, and Windows now reads the PE version of local `Antigravity.exe` first instead of falling back to stale `2.33.0`.
+- Removed the `.sandbox.googleapis.com` fallback endpoint, cached `loadCodeAssist`, and replaced concurrent triple fan-out with sequential requests (short-circuiting on 401/403 with 150ms pacing); added consistent User-Agent headers to OAuth requests and tightened client fallback to stop blind default client ID probing.
+- Disabled silent auto quota refresh when opening the tray mini popover; full refresh and polling now skip disabled accounts, deduplicate with a 60-second cooldown, and add 1.5–3.5s random jitter.
+- Promoted "Official App Sign-in → Local Read-Only Import" as the primary flow in the Add Account dialog, demoted built-in OAuth to a secondary fallback (defaulting to the OAuth tab for re-auth), and updated zh/en/ja/ru locale packs.
+- Retired the ineffective standalone device profile isolation feature for Antigravity 2.x desktop (removed UI, CLI, Tauri command, and `serviceMachineId` writes) while preserving the `device_profile` field in `types.rs` for backward compatibility with existing `accounts/*.json`.
+- Fixed macOS remote bridge sandbox checks to accurately guard `/private` directories while allowing `/private/tmp` and `/private/var/folders`.
+
+---
+
 ## v1.3.3 (2026-12-16)
 
 ### 中文

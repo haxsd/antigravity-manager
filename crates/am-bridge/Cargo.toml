@@ -1,6 +1,6 @@
 [package]
 name = "am-bridge"
-version = "1.3.3"
+version = "1.3.4"
 edition = "2021"
 description = "Remote MCP web bridge (Gemini / Claude Web) for Antigravity Manager"
 
