@@ -5,6 +5,32 @@
 
 ---
 
+## v1.4.0 (2026-12-17)
+
+### 中文
+
+**同步上游 2.40+ 原地更新、文件锁单实例、设置页竞态修复与任务日志守护**
+
+- **Antigravity 2.40+ Unified Keychain 原地更新**：切号时直接原地更新 `gemini:antigravity-unified` 槽位负载（支持 Windows 凭据管理器与 macOS Keychain 及跨平台同步），保留客户端写入的元数据，不再删除 unified 条目或清除 `~/.gemini/antigravity-unified-session` 标志。
+- **文件锁单实例守卫**：使用数据目录独占文件锁 `gui.instance.lock`、系统分配回环端口 `gui.instance.endpoint` 与 2 秒交接门替代固定端口，避免 Windows 保留端口引发单实例启动冲突。
+- **设置页竞态与自动切号设置**：配置、开机启动、系统信息与版本改为并发独立加载；串行保存队列合并加载前修改并保留 `bridge` 字段避免误覆盖；新增自动切号开关、触发阈值（1~50%，含 5/10/15/20 快捷项）及切号通知配置。
+- **选号策略与首页增强**：新增 `custom-order` 自定义顺序策略，按双池（Gemini / Claude）短板水位配额计算与可用性排序；Dashboard 并行拉取宿主与账号并完整支持自定义顺序。
+- **任务日志守护**：新增 2 秒双采样大日志检测/清理（仅限 Antigravity App 的 `brain` 目录），提供 GUI「设置 → 关于」卡片与 `am log-guard` CLI，并支持一键安装/卸载 `~/.gemini/GEMINI.md` 守护规则。
+- **运维与跨平台修复**：本地用量统计新增分叉会话前缀去重与工作区继承；账号查找支持唯一邮箱前缀（歧义仍报错）；Windows 启动器脱离控制台隐藏窗口；Chromium 代理包装器同步注入 `--proxy-server` 与 `--proxy-bypass-list`；中/英/日/俄 4 语言包补齐 26 项新文案。
+
+### English
+
+**Sync Upstream 2.40+ In-Place Keyring Update, File-Locked Single Instance, Settings Race Fix, and Task Log Guard**
+
+- **Antigravity 2.40+ Unified Keychain In-Place Update**: account switching now updates the `gemini:antigravity-unified` payload in place (Windows Credential Manager and macOS Keychain with cross-platform sync), preserving client-written metadata instead of deleting the unified entry or clearing `~/.gemini/antigravity-unified-session`.
+- **File-Locked Single Instance Guard**: replaced the fixed-port check with a data-dir exclusive file lock (`gui.instance.lock`), OS-assigned loopback port (`gui.instance.endpoint`), and a 2s handoff gate to prevent Windows reserved-port conflicts.
+- **Settings Race Fix & Auto-Switch Controls**: Settings now loads config, auto-launch, system info, and version independently in parallel; a serialized save queue merges pre-load edits and preserves the `bridge` section. Added auto-switch enable toggle, threshold (1–50%, with 5/10/15/20 presets), and switch notification controls.
+- **Pick Strategy & Dashboard**: added `custom-order` strategy and bottleneck quota calculation/availability across both Gemini and Claude pools; Dashboard fetches hosts and accounts in parallel and supports custom order.
+- **Task Log Guard**: added two-sample stale task log scan/cleanup scoped to the Antigravity App `brain` directory, exposed via the Settings → About card and `am log-guard` CLI, with one-click install/uninstall of the `~/.gemini/GEMINI.md` guard rule.
+- **Ops & Cross-Platform Fixes**: deduplicated forked session prefixes and inherited workspace metadata in local usage stats; supported unique email-prefix account lookup (still rejecting ambiguous matches); detached the Windows launcher from console windows; added `--proxy-server` and `--proxy-bypass-list` injection to Chromium proxy wrappers; completed 26 new i18n keys across zh/en/ja/ru locale packs.
+
+---
+
 ## v1.3.4 (2026-12-17)
 
 ### 中文
