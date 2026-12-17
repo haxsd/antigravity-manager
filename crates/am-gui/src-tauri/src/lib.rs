@@ -647,16 +647,71 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
+#[tauri::command]
+async fn scan_task_logs(
+    threshold_mb: Option<u64>,
+) -> Result<am_core::task_log_guard::TaskLogScanReport, String> {
+    let mb = threshold_mb.unwrap_or(am_core::task_log_guard::DEFAULT_THRESHOLD_MB);
+    tauri::async_runtime::spawn_blocking(move || am_core::task_log_guard::scan_task_logs(mb, 2000))
+        .await
+        .map_err(|e| format!("Task log scan join error: {e}"))
+}
+
+#[tauri::command]
+async fn clean_stale_task_logs(
+    threshold_mb: Option<u64>,
+) -> Result<am_core::task_log_guard::CleanTaskLogsResult, String> {
+    let mb = threshold_mb.unwrap_or(am_core::task_log_guard::DEFAULT_THRESHOLD_MB);
+    tauri::async_runtime::spawn_blocking(move || am_core::task_log_guard::clean_stale_task_logs(mb))
+        .await
+        .map_err(|e| format!("Task log clean join error: {e}"))
+}
+
+#[tauri::command]
+async fn set_task_log_guard_rule(enabled: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            am_core::task_log_guard::install_guard_rule().map(|_| true)
+        } else {
+            am_core::task_log_guard::uninstall_guard_rule().map(|_| false)
+        }
+    })
+    .await
+    .map_err(|e| format!("Task log rule join error: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_task_log_dir(dir_path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(&dir_path);
+    if !path.exists() || !path.is_dir() {
+        return Err(format!("Directory does not exist: {dir_path}"));
+    }
+    let brain_root =
+        am_core::task_log_guard::task_log_root().ok_or_else(|| "No home dir".to_string())?;
+    let canonical_root = brain_root
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve task log root: {e}"))?;
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve directory: {e}"))?;
+    if !canonical_path.starts_with(&canonical_root) {
+        return Err(format!(
+            "Refusing to open directory outside task log root: {dir_path}"
+        ));
+    }
+    open::that(&canonical_path).map_err(|e| format!("Failed to open directory: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 跨平台单实例守卫（macOS / Windows / Linux 通用；进程异常退出时内核自动释放端口）。
-    // 端口同时承担激活通道：第二实例不再静默退出，而是请首实例把主窗口带到前台（Refs #4155）。
-    let mut activation_listener = match single_instance::acquire() {
-        single_instance::Acquired::Primary(listener) => Some(listener),
+    // 跨平台单实例守卫（macOS / Windows / Linux 通用；进程异常退出时内核自动释放文件锁）。
+    // 第二实例不再静默退出，而是经激活通道请首实例把主窗口带到前台（Refs #4155）。
+    let mut primary_instance = match single_instance::acquire() {
+        single_instance::Acquired::Primary(primary) => Some(primary),
         single_instance::Acquired::Activated => return,
         single_instance::Acquired::PrimaryWithoutLock(reason) => {
-            // 所有候选锁地址都没抢到（被其他程序占用，或整个地址段不可绑定）时照常启动，
-            // 只放弃这一轮的单实例保护，不能因为别人的占用导致 App 打不开。
+            // 锁文件不可用时照常启动，只放弃这一轮的单实例保护，不能因此打不开。
             eprintln!("[SingleInstance] {reason}");
             None
         }
@@ -808,6 +863,10 @@ pub fn run() {
             bridge_cmds::bridge_list_checkpoints,
             bridge_cmds::bridge_get_checkpoint_diff,
             bridge_cmds::bridge_restore_checkpoint,
+            scan_task_logs,
+            clean_stale_task_logs,
+            set_task_log_guard_rule,
+            open_task_log_dir,
         ])
         .build(tauri::generate_context!())
         .expect("error while building antigravity manager application");
@@ -817,8 +876,8 @@ pub fn run() {
             if tray::take_lightweight_on_ready() {
                 tray::dispatch(app_handle, tray::enter_lightweight_mode);
             }
-            if let Some(listener) = activation_listener.take() {
-                single_instance::spawn_activation_listener(listener, app_handle.clone());
+            if let Some(primary) = primary_instance.take() {
+                single_instance::spawn_activation_listener(primary, app_handle.clone());
             }
         }
         // 当轻量模式销毁全部前端 WebView 窗口时阻止主进程自动退出，保持后台托盘常驻

@@ -57,6 +57,7 @@ function normalizePickStrategy(raw?: string | null): DashboardPickStrategy {
   if (s === 'expiring-soon' || s === 'expiring_soon') return 'expiring-soon';
   if (s === 'tier-first' || s === 'tier_first') return 'tier-first';
   if (s === 'least-used' || s === 'least_used' || s === 'balanced') return 'least-used';
+  if (s === 'custom-order' || s === 'custom_order' || s === 'custom' || s === 'order') return 'custom-order';
   return 'max-quota';
 }
 
@@ -634,6 +635,8 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
       ? tUi(lang, 'strategy_tier_first')
       : pickStrategy === 'least-used'
       ? tUi(lang, 'strategy_least_used')
+      : pickStrategy === 'custom-order'
+      ? tUi(lang, 'strategy_custom_order')
       : tUi(lang, 'strategy_max_quota');
 
   const activePoolLabel =

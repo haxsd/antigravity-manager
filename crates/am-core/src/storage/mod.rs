@@ -138,12 +138,15 @@ fn ensure_private_dir(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// 默认与主分支共用目录: ~/.antigravity_tools
+pub fn default_base_dir() -> Result<PathBuf> {
+    let home = dirs::home_dir().context("Cannot resolve user home directory")?;
+    Ok(home.join(".antigravity_tools"))
+}
+
 impl StorageManager {
-    /// 默认与主分支共用目录: ~/.antigravity_tools
     pub fn new() -> Result<Self> {
-        let home = dirs::home_dir().context("Cannot resolve user home directory")?;
-        let base_dir = home.join(".antigravity_tools");
-        Self::with_dir(base_dir)
+        Self::with_dir(default_base_dir()?)
     }
 
     pub fn with_dir(base_dir: PathBuf) -> Result<Self> {
@@ -324,10 +327,13 @@ impl StorageManager {
             return self.get_account(id);
         }
 
-        // 5. ID 前缀匹配：0 → None，1 → 命中，多命中 → 报错
+        // 5. ID/邮箱前缀匹配：0 → None，1 → 命中，多命中 → 报错
+        let query_lower = query.to_ascii_lowercase();
         let mut prefix_matches: Vec<String> = candidates
             .iter()
-            .filter(|(id, _)| id.starts_with(query))
+            .filter(|(id, email)| {
+                id.starts_with(query) || email.to_ascii_lowercase().starts_with(&query_lower)
+            })
             .map(|(id, _)| id.clone())
             .collect();
         prefix_matches.sort();
@@ -741,11 +747,19 @@ mod tests {
                 .id,
             "beta-0002"
         );
-        // 唯一前缀
+        // 唯一 ID 前缀
         assert_eq!(
             storage.find_account("alpha-").unwrap().unwrap().id,
             "alpha-0001"
         );
+        // 唯一邮箱前缀（忽略大小写）
+        assert_eq!(
+            storage.find_account("BETA@").unwrap().unwrap().id,
+            "beta-0002"
+        );
+        // 多账号共享邮箱前缀 → 报错而非静默取首个
+        let err = storage.find_account("dupe@").unwrap_err().to_string();
+        assert!(err.contains("Ambiguous"), "实际错误: {err}");
         // 多前缀命中 → 报错而非静默取首个
         let err = storage.find_account("gamma-").unwrap_err().to_string();
         assert!(err.contains("Ambiguous"), "实际错误: {err}");

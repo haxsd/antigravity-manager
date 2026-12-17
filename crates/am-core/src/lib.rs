@@ -10,6 +10,7 @@ pub mod stats;
 pub mod storage;
 pub mod strategy;
 pub mod switcher;
+pub mod task_log_guard;
 pub mod types;
 pub mod update;
 pub mod version;
@@ -299,6 +300,28 @@ impl AntigravityManager {
         Ok(accounts)
     }
 
+    /// 计算账号在特定偏好下的短板可用水位 (0.0 ~ 100.0)，用于触发切号与准入门槛过滤
+    pub fn calculate_account_bottleneck_quota(acc: &Account, prefer: ModelPoolPreference) -> f64 {
+        let quota = match &acc.quota {
+            Some(q) => q,
+            None => return 0.0,
+        };
+
+        match prefer {
+            ModelPoolPreference::Claude => quota.claude_percentage.unwrap_or(0.0),
+            ModelPoolPreference::Gemini => quota.gemini_percentage.unwrap_or(0.0),
+            ModelPoolPreference::Balanced => {
+                let c = quota.claude_percentage.unwrap_or(0.0);
+                let g = quota.gemini_percentage.unwrap_or(0.0);
+                if quota.claude_percentage.is_some() && quota.gemini_percentage.is_some() {
+                    c.min(g)
+                } else {
+                    c.max(g)
+                }
+            }
+        }
+    }
+
     /// 计算账号在特定偏好下的有效额度评分 (0.0 ~ 100.0)
     pub fn calculate_account_effective_quota(acc: &Account, prefer: ModelPoolPreference) -> f64 {
         let quota = match &acc.quota {
@@ -394,8 +417,8 @@ impl AntigravityManager {
                 }
             }
             if let Some(min_pct) = filter.min_quota_percentage {
-                let eff = Self::calculate_account_effective_quota(acc, prefer);
-                if eff < min_pct {
+                let bottleneck = Self::calculate_account_bottleneck_quota(acc, prefer);
+                if bottleneck < min_pct {
                     return false;
                 }
             }
@@ -440,8 +463,8 @@ impl AntigravityManager {
                 candidates.sort_by(|a, b| {
                     let qa = Self::calculate_account_effective_quota(a, prefer);
                     let qb = Self::calculate_account_effective_quota(b, prefer);
-                    let a_avail = qa > 0.0;
-                    let b_avail = qb > 0.0;
+                    let a_avail = Self::calculate_account_bottleneck_quota(a, prefer) > 0.0;
+                    let b_avail = Self::calculate_account_bottleneck_quota(b, prefer) > 0.0;
                     b_avail
                         .cmp(&a_avail)
                         .then_with(|| Self::account_tier_rank(b).cmp(&Self::account_tier_rank(a)))
@@ -453,8 +476,8 @@ impl AntigravityManager {
                 candidates.sort_by(|a, b| {
                     let qa = Self::calculate_account_effective_quota(a, prefer);
                     let qb = Self::calculate_account_effective_quota(b, prefer);
-                    let a_avail = qa > 0.0;
-                    let b_avail = qb > 0.0;
+                    let a_avail = Self::calculate_account_bottleneck_quota(a, prefer) > 0.0;
+                    let b_avail = Self::calculate_account_bottleneck_quota(b, prefer) > 0.0;
                     b_avail
                         .cmp(&a_avail)
                         .then_with(|| a.last_used.unwrap_or(0).cmp(&b.last_used.unwrap_or(0)))
@@ -462,7 +485,29 @@ impl AntigravityManager {
                 });
             }
             SwitchStrategy::Priority => {
-                candidates.sort_by(|a, b| b.priority.unwrap_or(0).cmp(&a.priority.unwrap_or(0)));
+                candidates.sort_by(|a, b| {
+                    let a_avail = Self::calculate_account_bottleneck_quota(a, prefer) > 0.0;
+                    let b_avail = Self::calculate_account_bottleneck_quota(b, prefer) > 0.0;
+                    b_avail
+                        .cmp(&a_avail)
+                        .then_with(|| b.priority.unwrap_or(0).cmp(&a.priority.unwrap_or(0)))
+                        .then_with(|| {
+                            let qa = Self::calculate_account_effective_quota(a, prefer);
+                            let qb = Self::calculate_account_effective_quota(b, prefer);
+                            qb.partial_cmp(&qa).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                });
+            }
+            SwitchStrategy::CustomOrder => {
+                // candidates 保持 storage.list_full_accounts() 的自定义拖拽顺序；
+                // 使用稳定排序将有可用短板额度的账号排在前面，自动跳过无额度账号。
+                candidates.sort_by_key(|a| {
+                    if Self::calculate_account_bottleneck_quota(a, prefer) > 0.0 {
+                        0u8
+                    } else {
+                        1u8
+                    }
+                });
             }
             SwitchStrategy::Random => {
                 use rand::seq::SliceRandom;
@@ -855,23 +900,29 @@ impl AntigravityManager {
         };
 
         // 针对外部提取的真实 refresh_token 极速匹配本地账号池 (O(1) 优先命中当前候选，未命中再遍历)
+        let credentials = std::cell::RefCell::new(std::collections::HashMap::new());
         let find_by_rt = |rt: &str| -> Option<(String, String)> {
             let trimmed = rt.trim();
             if trimmed.is_empty() {
                 return None;
             }
             let fast_candidates = [idx_app.as_deref(), idx_curr.as_deref()];
-            for cid in fast_candidates.into_iter().flatten() {
-                if let Ok(Some(acc)) = storage.get_account(cid) {
-                    if acc.token.refresh_token.trim() == trimmed {
-                        return Some((acc.id, acc.email));
-                    }
-                }
-            }
-            for s in &summaries {
-                if let Ok(Some(acc)) = storage.get_account(&s.id) {
-                    if acc.token.refresh_token.trim() == trimmed {
-                        return Some((acc.id, acc.email));
+            let mut cache = credentials.borrow_mut();
+            for id in fast_candidates
+                .into_iter()
+                .flatten()
+                .chain(summaries.iter().map(|s| s.id.as_str()))
+            {
+                let credential = cache.entry(id.to_owned()).or_insert_with(|| {
+                    storage
+                        .get_account(id)
+                        .ok()
+                        .flatten()
+                        .map(|a| (a.token.refresh_token, a.id, a.email))
+                });
+                if let Some((token, account_id, email)) = credential {
+                    if token.trim() == trimmed {
+                        return Some((account_id.clone(), email.clone()));
                     }
                 }
             }
@@ -1775,5 +1826,88 @@ mod tests {
             },
         );
         assert_eq!(status.app_account.as_deref(), Some("sqlite@gmail.com"));
+    }
+
+    #[test]
+    fn bottleneck_quota_and_custom_order_preserve_order_and_skip_empty_pools() {
+        use crate::strategy::{AccountSelectionFilter, ModelPoolPreference, SwitchStrategy};
+        let root = std::env::temp_dir().join(format!("am-bottleneck-{}", uuid::Uuid::new_v4()));
+        let manager = AntigravityManager {
+            storage: Arc::new(storage::StorageManager::with_dir(root.clone()).unwrap()),
+            oauth: Arc::new(auth::OAuthClient::new()),
+            quota: Arc::new(quota::QuotaClient::new()),
+        };
+        let make = |id: &str, email: &str, g: Option<f64>, c: Option<f64>, prio: i32| -> Account {
+            let mut a: Account = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "email": email,
+                "priority": prio,
+                "token": {
+                    "access_token": "ya29.x",
+                    "refresh_token": "1//x"
+                }
+            }))
+            .unwrap();
+            a.quota = Some(crate::types::QuotaSummary {
+                gemini_percentage: g,
+                claude_percentage: c,
+                ..Default::default()
+            });
+            a
+        };
+        let a = make("acc-a", "a@test.com", Some(100.0), Some(5.0), 10);
+        let b = make("acc-b", "b@test.com", Some(0.0), Some(80.0), 100);
+        let c = make("acc-c", "c@test.com", Some(50.0), Some(60.0), 1);
+        manager.storage.save_account(&a).unwrap();
+        manager.storage.save_account(&b).unwrap();
+        manager.storage.save_account(&c).unwrap();
+
+        assert_eq!(
+            AntigravityManager::calculate_account_bottleneck_quota(
+                &a,
+                ModelPoolPreference::Balanced
+            ),
+            5.0
+        );
+        assert_eq!(
+            AntigravityManager::calculate_account_bottleneck_quota(
+                &b,
+                ModelPoolPreference::Balanced
+            ),
+            0.0
+        );
+
+        let filtered = manager
+            .pick_ranked_accounts(AccountSelectionFilter {
+                strategy: Some(SwitchStrategy::Priority),
+                prefer_pool: Some(ModelPoolPreference::Balanced),
+                min_quota_percentage: Some(10.0),
+                healthy_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(filtered.iter().all(|acc| acc.id != "acc-b"));
+
+        let prio_ranked = manager
+            .pick_ranked_accounts(AccountSelectionFilter {
+                strategy: Some(SwitchStrategy::Priority),
+                prefer_pool: Some(ModelPoolPreference::Balanced),
+                healthy_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(prio_ranked[0].id, "acc-a");
+
+        let custom_ranked = manager
+            .pick_ranked_accounts(AccountSelectionFilter {
+                strategy: Some(SwitchStrategy::CustomOrder),
+                prefer_pool: Some(ModelPoolPreference::Balanced),
+                healthy_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let ids: Vec<&str> = custom_ranked.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, vec!["acc-a", "acc-c", "acc-b"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

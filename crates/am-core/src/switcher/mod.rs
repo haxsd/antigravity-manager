@@ -519,7 +519,8 @@ mod tests {
     }
 
     #[test]
-    fn clean_stale_session_caches_removes_unified_flag_app_scope_and_wildcard_auth_caches() {
+    fn clean_stale_session_caches_preserves_unified_flag_and_clears_scope_and_wildcard_auth_caches()
+    {
         let root = std::env::temp_dir().join(format!("am-core-cache-{}", uuid::Uuid::new_v4()));
         let gemini_dir = root.join(".gemini");
         let agy_dir = gemini_dir.join("antigravity");
@@ -545,9 +546,15 @@ mod tests {
             fs::write(f, "test").expect("write test fixture");
         }
 
-        SwitchEngine::clean_stale_session_caches_in_dirs(&gemini_dir, &[app_data_dir.clone()]);
+        SwitchEngine::clean_stale_session_caches_in_dirs(
+            &gemini_dir,
+            std::slice::from_ref(&app_data_dir),
+        );
 
-        assert!(!unified_flag.exists());
+        assert!(
+            unified_flag.exists(),
+            "Unified 槽位现采用原地更新策略，不能清除 antigravity-unified-session 标志"
+        );
         assert!(!gemini_scope.exists());
         assert!(!app_scope.exists());
         assert!(!agy_auth_cache.exists());
@@ -555,6 +562,101 @@ mod tests {
         assert!(preserved_storage.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unified_app_keyring_sync_preserves_metadata_and_rejects_failed_writes() {
+        use super::keyring::{
+            requires_unified_app_keyring, sync_unified_with, unified_app_payload,
+        };
+        use std::cell::RefCell;
+
+        assert!(!requires_unified_app_keyring(Some("2.39.9"), true, true));
+        assert!(requires_unified_app_keyring(Some("2.40.0"), true, false));
+        assert!(requires_unified_app_keyring(None, true, false));
+        assert!(!requires_unified_app_keyring(Some("2.40.0"), false, true));
+
+        let acc = make_test_account("next@example.com", Some("proj-9"), false);
+        let original = serde_json::json!({
+            "auth_method": "consumer",
+            "unified": true,
+            "writer_id": "writer-uuid-test",
+            "custom_meta": {"keep": true},
+            "id_token_email": "old@example.com",
+            "token": {
+                "access_token": "ya29.old",
+                "refresh_token": "1//old",
+                "token_type": "Bearer",
+                "expiry": "2020-01-01T00:00:00Z"
+            }
+        })
+        .to_string();
+
+        let updated = unified_app_payload(&original, &acc).expect("update raw json payload");
+        let parsed: serde_json::Value = serde_json::from_str(&updated).expect("valid json");
+        assert_eq!(parsed["auth_method"], "consumer");
+        assert_eq!(parsed["unified"], true);
+        assert_eq!(parsed["writer_id"], "writer-uuid-test");
+        assert_eq!(parsed["custom_meta"]["keep"], true);
+        assert_eq!(parsed["id_token_email"], "next@example.com");
+        assert_eq!(parsed["token"]["access_token"], "ya29.test-access");
+        assert_eq!(parsed["token"]["refresh_token"], "1//test-refresh");
+        assert_eq!(parsed["token"]["token_type"], "Bearer");
+        assert_eq!(parsed["token"]["expires_in"], 3599);
+
+        // go-keyring-base64 格式须保持原编码前缀
+        let encoded_old = format!(
+            "go-keyring-base64:{}",
+            general_purpose::STANDARD.encode(&original)
+        );
+        let encoded_new = unified_app_payload(&encoded_old, &acc).expect("update encoded payload");
+        assert!(encoded_new.starts_with("go-keyring-base64:"));
+        let decoded_new = String::from_utf8(
+            general_purpose::STANDARD
+                .decode(encoded_new.trim_start_matches("go-keyring-base64:"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(decoded_new.contains("writer-uuid-test"));
+
+        // 写入并可读回校验一致
+        let storage = RefCell::new(Some(original.clone()));
+        sync_unified_with(
+            &acc,
+            false,
+            false,
+            || Ok(storage.borrow().clone()),
+            |v| {
+                *storage.borrow_mut() = Some(v.to_string());
+                Ok(())
+            },
+        )
+        .expect("sync succeeds and verifies");
+        assert!(storage
+            .borrow()
+            .as_deref()
+            .unwrap()
+            .contains("next@example.com"));
+
+        // marker 存在但槽位缺失时必须报错，不能猜测创建
+        assert!(sync_unified_with(&acc, true, false, || Ok(None), |_| Ok(())).is_err());
+
+        // 未知格式必须拒绝覆写
+        assert!(sync_unified_with(
+            &acc,
+            false,
+            false,
+            || Ok(Some("{}".to_string())),
+            |_| { Ok(()) }
+        )
+        .is_err());
+
+        // 写入未生效（读回不一致）必须报错
+        let fake = RefCell::new(Some(original));
+        assert!(
+            sync_unified_with(&acc, false, false, || Ok(fake.borrow().clone()), |_| Ok(()))
+                .is_err()
+        );
     }
 
     #[test]

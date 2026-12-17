@@ -16,6 +16,18 @@ fn hide_console_window(cmd: &mut Command) -> &mut Command {
 pub const DEFAULT_NO_PROXY: &str =
     "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,*.local";
 
+/// Chromium / Electron `--proxy-bypass-list` 使用分号分隔，确保免 TUN 模式下渲染进程（如 Plugins 市场）走代理同时绕过本地回环与内网
+pub const DEFAULT_CHROMIUM_PROXY_BYPASS_LIST: &str =
+    "localhost;127.0.0.1;::1;127.0.0.0/8;10.0.0.0/8;192.168.0.0/16;172.16.0.0/12;*.local";
+
+/// 生成 Electron / Chromium 代理启动参数（解决免 TUN 模式下 Electron 渲染进程忽略 HTTP_PROXY 导致 Plugins 等不加载的问题）
+pub fn build_chromium_proxy_args(proxy_http_url: &str) -> Vec<String> {
+    vec![
+        format!("--proxy-server={proxy_http_url}"),
+        format!("--proxy-bypass-list={DEFAULT_CHROMIUM_PROXY_BYPASS_LIST}"),
+    ]
+}
+
 /// 生成跨平台通用的代理环境变量集合（同时覆盖 Electron、Node.js 22+ fetch、Go/Rust language_server）
 pub fn build_proxy_env(proxy_http_url: &str) -> Vec<(String, String)> {
     vec![
@@ -154,6 +166,7 @@ pub fn launch_with_proxy(
     for (k, v) in build_proxy_env(proxy_http_url) {
         cmd.env(k, v);
     }
+    cmd.args(build_chromium_proxy_args(proxy_http_url));
     cmd.args(extra_args);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -446,4 +459,19 @@ pub fn runtime_statuses<const N: usize>(targets: [TargetApp; N]) -> [AppRuntimeS
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         AppRuntimeStatus::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_chromium_proxy_args_includes_proxy_and_bypass_list() {
+        let args = build_chromium_proxy_args("http://127.0.0.1:17890");
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], "--proxy-server=http://127.0.0.1:17890");
+        assert!(args[1].starts_with("--proxy-bypass-list="));
+        assert!(args[1].contains("localhost"));
+        assert!(args[1].contains("127.0.0.1"));
+    }
 }

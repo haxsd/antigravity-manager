@@ -45,7 +45,7 @@ interface HostAccountItem {
   active: boolean;
 }
 
-type PickStrategy = 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used';
+type PickStrategy = 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used' | 'custom-order';
 type PoolPreference = 'balanced' | 'claude' | 'gemini';
 
 interface CandidateAccount {
@@ -58,6 +58,7 @@ interface CandidateAccount {
   reset: string | null;
   resetTs: number | null;
   lastUsed: number;
+  orderIndex: number;
   restricted: boolean;
   status: 'healthy' | 'warning';
 }
@@ -204,16 +205,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         setOpsReport(ops);
       }
 
-      // 2. 宿主与账号绑定关联 (免活跃状态检测)
-      const hosts = await api.getActiveHosts();
-
-      // 3. 账号列表
-      const accounts = await api.getAccounts();
+      // 2. 宿主与账号列表并行拉取 (免活跃状态检测)
+      const [hosts, accounts] = await Promise.all([api.getActiveHosts(), api.getAccounts()]);
       if (accounts && accounts.length > 0) {
         setRawAccounts(accounts);
 
         // 映射候选账号列表
-        const candidates: CandidateAccount[] = accounts.map((acc) => {
+        const candidates: CandidateAccount[] = accounts.map((acc, idx) => {
           const claude =
             typeof acc.quota?.claude_percentage === 'number' ? acc.quota.claude_percentage : null;
           const gemini =
@@ -255,6 +253,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
             reset,
             resetTs,
             lastUsed: acc.last_used || 0,
+            orderIndex: idx,
             restricted,
             status: isWarn ? 'warning' : 'healthy',
           };
@@ -449,6 +448,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         if (rawS === 'expiring-soon' || rawS === 'expiring_soon') setPickStrategy('expiring-soon');
         else if (rawS === 'tier-first' || rawS === 'tier_first') setPickStrategy('tier-first');
         else if (rawS === 'least-used' || rawS === 'least_used' || rawS === 'balanced') setPickStrategy('least-used');
+        else if (rawS === 'custom-order' || rawS === 'custom_order' || rawS === 'custom' || rawS === 'order') setPickStrategy('custom-order');
         else setPickStrategy('max-quota');
       }
 
@@ -466,11 +466,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
 
   const currentHostAcc = hostAccounts[selectedHost];
 
-  // 统一的 4 策略 + 模型池推荐排序（与后端 am-core pick_best_account 完全对齐）
+  // 统一的 5 策略 + 模型池推荐排序（与后端 am-core pick_best_account 完全对齐）
   const getRecommendedAccounts = useCallback((): CandidateAccount[] => {
     const healthy = availableAccounts.filter((a) => !a.restricted);
     const pool = healthy.length > 0 ? healthy : availableAccounts;
-    const effQuota = (a: CandidateAccount) => {
+    const bottleneckQuota = (a: CandidateAccount): number => {
+      if (recommendStrategy === 'claude') return a.claude ?? -1;
+      if (recommendStrategy === 'gemini') return a.gemini ?? -1;
+      if (a.claude === null && a.gemini === null) return -1;
+      if (a.claude === null) return a.gemini as number;
+      if (a.gemini === null) return a.claude;
+      return Math.min(a.claude, a.gemini);
+    };
+    const effQuota = (a: CandidateAccount): number => {
       if (recommendStrategy === 'claude') return a.claude ?? -1;
       if (recommendStrategy === 'gemini') return a.gemini ?? -1;
       if (a.claude === null && a.gemini === null) return -1;
@@ -482,6 +490,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
     return [...pool].sort((a, b) => {
       const qa = effQuota(a);
       const qb = effQuota(b);
+      const ba = bottleneckQuota(a);
+      const bb = bottleneckQuota(b);
       if (pickStrategy === 'expiring-soon') {
         const aElig = qa >= 20 ? 1 : 0;
         const bElig = qb >= 20 ? 1 : 0;
@@ -492,8 +502,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         return qb - qa;
       }
       if (pickStrategy === 'tier-first') {
-        const aAvail = qa > 0 ? 1 : 0;
-        const bAvail = qb > 0 ? 1 : 0;
+        const aAvail = ba > 0 ? 1 : 0;
+        const bAvail = bb > 0 ? 1 : 0;
         if (bAvail !== aAvail) return bAvail - aAvail;
         const tr = tierRank(b.tier) - tierRank(a.tier);
         if (tr !== 0) return tr;
@@ -501,11 +511,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
         return a.lastUsed - b.lastUsed;
       }
       if (pickStrategy === 'least-used') {
-        const aAvail = qa > 0 ? 1 : 0;
-        const bAvail = qb > 0 ? 1 : 0;
+        const aAvail = ba > 0 ? 1 : 0;
+        const bAvail = bb > 0 ? 1 : 0;
         if (bAvail !== aAvail) return bAvail - aAvail;
         if (a.lastUsed !== b.lastUsed) return a.lastUsed - b.lastUsed;
         return qb - qa;
+      }
+      if (pickStrategy === 'custom-order') {
+        const aAvail = ba > 0 ? 1 : 0;
+        const bAvail = bb > 0 ? 1 : 0;
+        if (bAvail !== aAvail) return bAvail - aAvail;
+        return a.orderIndex - b.orderIndex;
       }
       // max-quota
       if (qb !== qa) return qb - qa;
@@ -988,6 +1004,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                 { id: 'expiring-soon', key: 'strategy_expiring_soon_short' },
                 { id: 'tier-first', key: 'strategy_tier_first_short' },
                 { id: 'least-used', key: 'strategy_least_used_short' },
+                { id: 'custom-order', key: 'strategy_custom_order_short' },
               ] as const).map((s) => (
                 <button
                   key={s.id}

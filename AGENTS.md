@@ -21,7 +21,7 @@
 - **数据兼容优先**：`~/.antigravity_tools/config.json` 与 `accounts/*.json` 保持可读；只做向后兼容的字段增删，未知字段由 serde 忽略，禁止加 `deny_unknown_fields`。
 - **许可证与署名文件不可删**：`LICENSE`、`UPSTREAM.md`。
 - **签名私钥不进仓库**：发布密钥只存 GitHub Actions secret；本地备份只放用户目录。
-- **单实例锁**：`crates/am-gui/src-tauri/src/single_instance.rs` 使用候选端口链，不要改回单个固定端口（Windows 会把动态段划为保留端口）。
+- **单实例锁**：`crates/am-gui/src-tauri/src/single_instance.rs` 使用数据目录独占文件锁（`gui.instance.lock`）+ 系统分配回环激活端口（`gui.instance.endpoint`）+ 2s 交接门，不要改回单个固定端口（Windows 会把动态段划为保留端口）。
 - **桥接安全边界**：改 `am-bridge` 时不得放宽目录沙箱、敏感文件黑名单与权限档位；新增工具必须在 `security.rs` 登记档位，并在集成测试里覆盖拒绝路径。
 - **桥接默认关闭**：`BridgeConfig.enabled` 默认 `false`；服务只绑 `127.0.0.1`。
 - **根因优先**：优先在通用层修，不写一次性特判；能覆盖一类问题就不要只覆盖一个样本。

@@ -20,6 +20,7 @@ import {
 import { api, APP_VERSION_FALLBACK, AppConfig, isTauri, SystemInfo, UpdateSnapshot } from '../api';
 import { tUi } from '../i18n/ui';
 import { ReleaseNotesView } from '../components/ReleaseNotesView';
+import { TaskLogGuardCard } from '../components/TaskLogGuardCard';
 import { ZOOM_LEVELS, DEFAULT_ZOOM, getStoredZoom, applyZoom, snapToClosestZoom } from '../utils/zoom';
 import { saveUiZoom } from '../utils/uiState';
 import { useHideClaudeQuota } from '../utils/quota';
@@ -66,7 +67,13 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
   // 通用偏好状态
   const [pollInterval, setPollInterval] = useState<'5m' | '15m' | '30m' | 'manual'>('15m');
-  const [defaultStrategy, setDefaultStrategy] = useState<'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used'>('max-quota');
+  const [autoSwitchEnabled, setAutoSwitchEnabled] = useState(false);
+  const [autoSwitchThreshold, setAutoSwitchThreshold] = useState<number>(5);
+  const [autoSwitchThresholdInput, setAutoSwitchThresholdInput] = useState<string>('5');
+  const [autoSwitchNotify, setAutoSwitchNotify] = useState(true);
+  const [defaultStrategy, setDefaultStrategy] = useState<
+    'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used' | 'custom-order'
+  >('max-quota');
   const [defaultPool, setDefaultPool] = useState<'balanced' | 'claude' | 'gemini'>('balanced');
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [quietAutostart, setQuietAutostart] = useState(true);
@@ -95,98 +102,264 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     app_live: false,
   });
 
-  const isInitialLoad = useRef(true);
+  const configLoadedRef = useRef(false);
+  const autoLaunchDirtyRef = useRef(false);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  type PersistedSettingsState = {
+    pollInterval: '5m' | '15m' | '30m' | 'manual';
+    autoSwitchEnabled: boolean;
+    autoSwitchThreshold: number;
+    autoSwitchNotify: boolean;
+    strategy: 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used' | 'custom-order';
+    pool: 'balanced' | 'claude' | 'gemini';
+    trayEnabled: boolean;
+    trayClick: 'popover' | 'main' | 'menu';
+    closeToTray: boolean;
+    autoLaunch: boolean;
+    quietAutostart: boolean;
+    lightweightMode: boolean;
+    autoCheckUpdates: boolean;
+    customPaths: {
+      app: string;
+    };
+  };
+
+  type ConfigOverrides = Partial<PersistedSettingsState>;
+
+  const pendingOverridesRef = useRef<ConfigOverrides | null>(null);
+  const latestStateRef = useRef<PersistedSettingsState>({
+    pollInterval: '15m',
+    autoSwitchEnabled: false,
+    autoSwitchThreshold: 5,
+    autoSwitchNotify: true,
+    strategy: 'max-quota',
+    pool: 'balanced',
+    trayEnabled: true,
+    trayClick: 'popover',
+    closeToTray: true,
+    autoLaunch: false,
+    quietAutostart: true,
+    lightweightMode: false,
+    autoCheckUpdates: true,
+    customPaths: { app: '' },
+  });
 
   const triggerSaved = useCallback(() => {
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
   }, []);
 
-  // 加载真实配置与系统状态
-  const loadConfigAndSystem = useCallback(async () => {
-    try {
-      const [cfg, sys] = await Promise.all([
-        api.getAppConfig(),
-        api.getSystemInfo(),
-      ]);
+  const enqueueSave = useCallback((snapshot: PersistedSettingsState) => {
+    const run = async () => {
+      const effAutoSwitchThreshold = Math.min(
+        50,
+        Math.max(1, Math.round(snapshot.autoSwitchThreshold))
+      );
+      const intervalMinutes =
+        snapshot.pollInterval === '5m'
+          ? 5
+          : snapshot.pollInterval === '15m'
+            ? 15
+            : 30;
 
-      if (cfg) {
-        if (!cfg.quota_polling.enabled) {
-          setPollInterval('manual');
-        } else {
-          const mins = cfg.quota_polling.interval_minutes;
-          if (mins <= 5) setPollInterval('5m');
-          else if (mins <= 15) setPollInterval('15m');
-          else setPollInterval('30m');
-        }
+      const existing = await api.getAppConfig().catch(() => null);
 
-        if (cfg.auto_switch) {
-          const s = (cfg.auto_switch.strategy || 'max-quota').toLowerCase();
-          if (s === 'expiring-soon' || s === 'expiring_soon') setDefaultStrategy('expiring-soon');
-          else if (s === 'tier-first' || s === 'tier_first') setDefaultStrategy('tier-first');
-          else if (s === 'least-used' || s === 'least_used' || s === 'balanced') setDefaultStrategy('least-used');
-          else setDefaultStrategy('max-quota');
-
-          const p = (cfg.auto_switch.pool || 'balanced').toLowerCase();
-          if (p === 'claude' || p === 'gemini') setDefaultPool(p);
-          else setDefaultPool('balanced');
-        }
-
-        if (cfg.custom_paths) {
-          setCustomPaths({
-            app: cfg.custom_paths.app || '',
-          });
-        }
-
-        if (cfg.tray) {
-          setTrayMode(cfg.tray.enabled ?? true);
-          const act = (cfg.tray.left_click_action || 'popover').toLowerCase();
-          if (act === 'main' || act === 'menu') {
-            setTrayClickAction(act);
-          } else {
-            setTrayClickAction('popover');
-          }
-          setCloseToTray(cfg.tray.close_to_tray ?? true);
-          setQuietAutostart(cfg.tray.quiet_autostart ?? true);
-          setLightweightMode(cfg.tray.lightweight_mode ?? false);
-          if (typeof cfg.tray.auto_launch === 'boolean') {
-            setLaunchAtLogin(cfg.tray.auto_launch);
-          }
-        }
-
-        if (cfg.update && typeof cfg.update.auto_check === 'boolean') {
-          setAutoCheckUpdates(cfg.update.auto_check);
-        }
-
-        if (typeof cfg.ui_state?.ui_zoom === 'number' && Number.isFinite(cfg.ui_state.ui_zoom)) {
-          setUiZoom(snapToClosestZoom(cfg.ui_state.ui_zoom));
-        }
-      }
+      const updated: AppConfig = {
+        quota_polling: {
+          enabled: snapshot.pollInterval !== 'manual',
+          interval_minutes: intervalMinutes,
+          active_only: existing?.quota_polling?.active_only ?? true,
+        },
+        auto_switch: {
+          enabled: snapshot.autoSwitchEnabled,
+          trigger_exhaustion_threshold: effAutoSwitchThreshold,
+          trigger_on_rate_limit: existing?.auto_switch?.trigger_on_rate_limit ?? true,
+          strategy: snapshot.strategy,
+          pool: snapshot.pool,
+          desktop_notification: snapshot.autoSwitchNotify,
+        },
+        custom_paths: {
+          app: snapshot.customPaths.app.trim() || undefined,
+        },
+        tray: {
+          enabled: snapshot.trayEnabled,
+          left_click_action: snapshot.trayClick,
+          close_to_tray: snapshot.closeToTray,
+          auto_launch: snapshot.autoLaunch,
+          quiet_autostart: snapshot.quietAutostart,
+          lightweight_mode: snapshot.lightweightMode,
+        },
+        ui_state: existing?.ui_state,
+        update: {
+          auto_check: snapshot.autoCheckUpdates,
+          check_interval_hours: existing?.update?.check_interval_hours ?? 24,
+          last_check_time: existing?.update?.last_check_time ?? 0,
+          skipped_version: existing?.update?.skipped_version ?? null,
+        },
+        bridge: existing?.bridge,
+      };
 
       try {
-        const autoEnabled = await api.isAutoLaunchEnabled();
-        setLaunchAtLogin(autoEnabled);
-      } catch {}
+        await api.saveAppConfig(updated);
+        setSaveError('');
+        triggerSaved();
+      } catch (e) {
+        console.warn('Failed to save config:', e);
+        setSaveError(String(e));
+      }
+    };
 
-      if (sys) {
-        setSystemInfo(sys);
-        if (sys.app_version) {
-          setAppVersion(sys.app_version);
+    saveQueueRef.current = saveQueueRef.current.then(run, run);
+    return saveQueueRef.current;
+  }, [triggerSaved]);
+
+  // 加载真实配置与系统状态（配置独立优先加载，不阻塞保存）
+  const loadConfigAndSystem = useCallback(async () => {
+    const loadConfig = (async () => {
+      try {
+        const cfg = await api.getAppConfig();
+        const loaded: PersistedSettingsState = { ...latestStateRef.current };
+
+        if (cfg) {
+          if (!cfg.quota_polling.enabled) {
+            loaded.pollInterval = 'manual';
+          } else {
+            const mins = cfg.quota_polling.interval_minutes;
+            if (mins <= 5) loaded.pollInterval = '5m';
+            else if (mins <= 15) loaded.pollInterval = '15m';
+            else loaded.pollInterval = '30m';
+          }
+
+          if (cfg.auto_switch) {
+            loaded.autoSwitchEnabled = Boolean(cfg.auto_switch.enabled);
+            const rawThreshold = cfg.auto_switch.trigger_exhaustion_threshold;
+            if (typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) && rawThreshold > 0) {
+              const pct = rawThreshold <= 1 ? rawThreshold * 100 : rawThreshold;
+              loaded.autoSwitchThreshold = Math.round(Math.min(50, Math.max(1, pct)));
+            } else {
+              loaded.autoSwitchThreshold = 5;
+            }
+            const s = (cfg.auto_switch.strategy || 'max-quota').toLowerCase();
+            if (s === 'expiring-soon' || s === 'expiring_soon') loaded.strategy = 'expiring-soon';
+            else if (s === 'tier-first' || s === 'tier_first') loaded.strategy = 'tier-first';
+            else if (s === 'least-used' || s === 'least_used' || s === 'balanced') loaded.strategy = 'least-used';
+            else if (s === 'custom-order' || s === 'custom_order' || s === 'custom' || s === 'order') loaded.strategy = 'custom-order';
+            else loaded.strategy = 'max-quota';
+
+            const p = (cfg.auto_switch.pool || 'balanced').toLowerCase();
+            if (p === 'claude' || p === 'gemini') loaded.pool = p;
+            else loaded.pool = 'balanced';
+
+            loaded.autoSwitchNotify = cfg.auto_switch.desktop_notification ?? true;
+          }
+
+          if (cfg.custom_paths) {
+            loaded.customPaths = {
+              app: cfg.custom_paths.app || '',
+            };
+          }
+
+          if (cfg.tray) {
+            loaded.trayEnabled = cfg.tray.enabled ?? true;
+            const act = (cfg.tray.left_click_action || 'popover').toLowerCase();
+            if (act === 'main' || act === 'menu') {
+              loaded.trayClick = act;
+            } else {
+              loaded.trayClick = 'popover';
+            }
+            loaded.closeToTray = cfg.tray.close_to_tray ?? true;
+            loaded.quietAutostart = cfg.tray.quiet_autostart ?? true;
+            loaded.lightweightMode = cfg.tray.lightweight_mode ?? false;
+            if (typeof cfg.tray.auto_launch === 'boolean') {
+              loaded.autoLaunch = cfg.tray.auto_launch;
+            }
+          }
+
+          if (cfg.update && typeof cfg.update.auto_check === 'boolean') {
+            loaded.autoCheckUpdates = cfg.update.auto_check;
+          }
+
+          if (typeof cfg.ui_state?.ui_zoom === 'number' && Number.isFinite(cfg.ui_state.ui_zoom)) {
+            setUiZoom(snapToClosestZoom(cfg.ui_state.ui_zoom));
+          }
+        }
+
+        const pending = pendingOverridesRef.current;
+        pendingOverridesRef.current = null;
+        const merged: PersistedSettingsState = pending ? { ...loaded, ...pending } : loaded;
+        latestStateRef.current = merged;
+
+        setPollInterval(merged.pollInterval);
+        setAutoSwitchEnabled(merged.autoSwitchEnabled);
+        setAutoSwitchThreshold(merged.autoSwitchThreshold);
+        setAutoSwitchThresholdInput(String(merged.autoSwitchThreshold));
+        setAutoSwitchNotify(merged.autoSwitchNotify);
+        setDefaultStrategy(merged.strategy);
+        setDefaultPool(merged.pool);
+        setCustomPaths(merged.customPaths);
+        setTrayMode(merged.trayEnabled);
+        setTrayClickAction(merged.trayClick);
+        setCloseToTray(merged.closeToTray);
+        setQuietAutostart(merged.quietAutostart);
+        setLightweightMode(merged.lightweightMode);
+        if (!autoLaunchDirtyRef.current) {
+          setLaunchAtLogin(merged.autoLaunch);
+        }
+        setAutoCheckUpdates(merged.autoCheckUpdates);
+
+        configLoadedRef.current = true;
+        if (pending) {
+          void enqueueSave(merged);
+        }
+      } catch (e) {
+        console.warn('Settings config load fallback:', e);
+        configLoadedRef.current = true;
+        const pending = pendingOverridesRef.current;
+        pendingOverridesRef.current = null;
+        if (pending) {
+          const merged: PersistedSettingsState = { ...latestStateRef.current, ...pending };
+          latestStateRef.current = merged;
+          void enqueueSave(merged);
         }
       }
+    })();
 
+    const loadAutoLaunch = (async () => {
+      try {
+        const autoEnabled = await api.isAutoLaunchEnabled();
+        if (!autoLaunchDirtyRef.current) {
+          setLaunchAtLogin(autoEnabled);
+          latestStateRef.current = { ...latestStateRef.current, autoLaunch: autoEnabled };
+        }
+      } catch {}
+    })();
+
+    const loadSystemInfo = (async () => {
+      try {
+        const sys = await api.getSystemInfo();
+        if (sys) {
+          setSystemInfo(sys);
+          if (sys.app_version) {
+            setAppVersion(sys.app_version);
+          }
+        }
+      } catch (e) {
+        console.warn('Settings system info load fallback:', e);
+      }
+    })();
+
+    const loadAppVersion = (async () => {
       try {
         const ver = await api.getAppVersion();
         if (ver) setAppVersion(ver);
       } catch {
         // ignore fallback
       }
-    } catch (e) {
-      console.warn('Settings load fallback:', e);
-    } finally {
-      isInitialLoad.current = false;
-    }
-  }, []);
+    })();
+
+    await Promise.all([loadConfig, loadAutoLaunch, loadSystemInfo, loadAppVersion]);
+  }, [enqueueSave]);
 
   useEffect(() => {
     loadConfigAndSystem();
@@ -232,86 +405,25 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   }, []);
 
   // 当用户调节设置时，自动持久化写回 config.json
-  const persistConfig = useCallback(async (overrides?: {
-    pollInterval?: '5m' | '15m' | '30m' | 'manual';
-    strategy?: 'max-quota' | 'expiring-soon' | 'tier-first' | 'least-used';
-    pool?: 'balanced' | 'claude' | 'gemini';
-    trayEnabled?: boolean;
-    trayClick?: 'popover' | 'main' | 'menu';
-    closeToTray?: boolean;
-    autoLaunch?: boolean;
-    quietAutostart?: boolean;
-    lightweightMode?: boolean;
-    autoCheckUpdates?: boolean;
-    customPaths?: {
-      app: string;
-      ide: string;
-      plugin: string;
-      cli: string;
-    };
-  }) => {
-    if (isInitialLoad.current) return;
-
-    const effPoll = overrides?.pollInterval ?? pollInterval;
-    const effStrategy = overrides?.strategy ?? defaultStrategy;
-    const effPool = overrides?.pool ?? defaultPool;
-    const effTrayEnabled = overrides?.trayEnabled ?? trayMode;
-    const effTrayClick = overrides?.trayClick ?? trayClickAction;
-    const effCloseToTray = overrides?.closeToTray ?? closeToTray;
-    const effAutoLaunch = overrides?.autoLaunch ?? launchAtLogin;
-    const effQuietAutostart = overrides?.quietAutostart ?? quietAutostart;
-    const effLightweight = overrides?.lightweightMode ?? lightweightMode;
-    const effAutoCheck = overrides?.autoCheckUpdates ?? autoCheckUpdates;
-    const effPaths = overrides?.customPaths ?? customPaths;
-
-    const intervalMinutes =
-      effPoll === '5m' ? 5 : effPoll === '15m' ? 15 : effPoll === '30m' ? 30 : 30;
-
-    const existing = await api.getAppConfig().catch(() => null);
-
-    const updated: AppConfig = {
-      quota_polling: {
-        enabled: effPoll !== 'manual',
-        interval_minutes: intervalMinutes,
-        active_only: existing?.quota_polling?.active_only ?? true,
-      },
-      auto_switch: {
-        enabled: existing?.auto_switch?.enabled ?? false,
-        trigger_exhaustion_threshold: existing?.auto_switch?.trigger_exhaustion_threshold ?? 5.0,
-        trigger_on_rate_limit: existing?.auto_switch?.trigger_on_rate_limit ?? true,
-        strategy: effStrategy,
-        pool: effPool,
-        desktop_notification: existing?.auto_switch?.desktop_notification ?? true,
-      },
-      custom_paths: {
-        app: effPaths.app.trim() || undefined,
-      },
-      tray: {
-        enabled: effTrayEnabled,
-        left_click_action: effTrayClick,
-        close_to_tray: effCloseToTray,
-        auto_launch: effAutoLaunch,
-        quiet_autostart: effQuietAutostart,
-        lightweight_mode: effLightweight,
-      },
-      ui_state: existing?.ui_state,
-      update: {
-        auto_check: effAutoCheck,
-        check_interval_hours: existing?.update?.check_interval_hours ?? 24,
-        last_check_time: existing?.update?.last_check_time ?? 0,
-        skipped_version: existing?.update?.skipped_version ?? null,
-      },
-    };
-
-    try {
-      await api.saveAppConfig(updated);
-      setSaveError('');
-      triggerSaved();
-    } catch (e) {
-      console.warn('Failed to save config:', e);
-      setSaveError(String(e));
+  const persistConfig = useCallback(async (overrides?: ConfigOverrides) => {
+    if (overrides && 'autoLaunch' in overrides) {
+      autoLaunchDirtyRef.current = true;
     }
-  }, [pollInterval, defaultStrategy, defaultPool, trayMode, trayClickAction, closeToTray, launchAtLogin, quietAutostart, lightweightMode, autoCheckUpdates, customPaths, triggerSaved]);
+    if (!configLoadedRef.current) {
+      pendingOverridesRef.current = {
+        ...(pendingOverridesRef.current || {}),
+        ...(overrides || {}),
+      };
+      return;
+    }
+
+    const next: PersistedSettingsState = {
+      ...latestStateRef.current,
+      ...(overrides || {}),
+    };
+    latestStateRef.current = next;
+    await enqueueSave(next);
+  }, [enqueueSave]);
 
   const handleCopy = (cmd: string) => {
     navigator.clipboard?.writeText(cmd);
@@ -553,6 +665,131 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </div>
               </div>
 
+              {/* 配额耗尽自动切号 */}
+              <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
+                      {tUi(lang, 'settings_auto_switch_title')}
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      {tUi(lang, 'settings_auto_switch_desc')}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={autoSwitchEnabled}
+                    onChange={(v) => {
+                      setAutoSwitchEnabled(v);
+                      persistConfig({ autoSwitchEnabled: v });
+                    }}
+                  />
+                </div>
+
+                {autoSwitchEnabled && (
+                  <div className="ml-3 pl-3 border-l-2 border-blue-500/20 dark:border-blue-400/20 flex flex-col gap-2.5">
+                    {/* 触发切号阈值 */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                          {tUi(lang, 'settings_auto_switch_threshold_title')}
+                        </div>
+                        <div className="text-[9.5px] text-gray-400">
+                          {tUi(lang, 'settings_auto_switch_threshold_desc')}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                          {([5, 10, 15, 20] as const).map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                setAutoSwitchThreshold(pct);
+                                setAutoSwitchThresholdInput(String(pct));
+                                persistConfig({ autoSwitchThreshold: pct });
+                              }}
+                              className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold transition-all cursor-pointer ${
+                                autoSwitchThreshold === pct
+                                  ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
+                                  : 'text-gray-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
+                        <div className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-gray-100 dark:bg-[#22242b] border border-gray-200/80 dark:border-white/[0.08]">
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            step={1}
+                            aria-label={tUi(lang, 'settings_auto_switch_threshold_title')}
+                            value={autoSwitchThresholdInput}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === '' || /^\d{0,2}$/.test(raw)) {
+                                setAutoSwitchThresholdInput(raw);
+                              }
+                            }}
+                            onBlur={() => {
+                              const parsed = Number(autoSwitchThresholdInput);
+                              const clamped =
+                                autoSwitchThresholdInput.trim() === '' || Number.isNaN(parsed)
+                                  ? autoSwitchThreshold
+                                  : Math.min(50, Math.max(1, Math.round(parsed)));
+                              setAutoSwitchThreshold(clamped);
+                              setAutoSwitchThresholdInput(String(clamped));
+                              if (clamped !== autoSwitchThreshold) {
+                                persistConfig({ autoSwitchThreshold: clamped });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                const parsed = Number(autoSwitchThresholdInput);
+                                const clamped =
+                                  autoSwitchThresholdInput.trim() === '' || Number.isNaN(parsed)
+                                    ? autoSwitchThreshold
+                                    : Math.min(50, Math.max(1, Math.round(parsed)));
+                                setAutoSwitchThreshold(clamped);
+                                setAutoSwitchThresholdInput(String(clamped));
+                                if (clamped !== autoSwitchThreshold) {
+                                  persistConfig({ autoSwitchThreshold: clamped });
+                                }
+                              } else if (e.key === 'Escape') {
+                                setAutoSwitchThresholdInput(String(autoSwitchThreshold));
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            className="w-8 bg-transparent text-right text-[10.5px] font-mono font-semibold text-gray-800 dark:text-zinc-100 focus:outline-none"
+                          />
+                          <span className="text-[10px] font-mono text-gray-400">%</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 切号完成系统通知 */}
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                          {tUi(lang, 'settings_auto_switch_notify_title')}
+                        </div>
+                        <div className="text-[9.5px] text-gray-400">
+                          {tUi(lang, 'settings_auto_switch_notify_desc')}
+                        </div>
+                      </div>
+                      <Toggle
+                        checked={autoSwitchNotify}
+                        onChange={(v) => {
+                          setAutoSwitchNotify(v);
+                          persistConfig({ autoSwitchNotify: v });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* 默认智能选号策略 */}
               <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-gray-100 dark:border-white/5">
                 <div>
@@ -569,6 +806,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     { id: 'expiring-soon', key: 'strategy_expiring_soon' },
                     { id: 'tier-first', key: 'strategy_tier_first' },
                     { id: 'least-used', key: 'strategy_least_used' },
+                    { id: 'custom-order', key: 'strategy_custom_order' },
                   ] as const).map((item) => (
                     <button
                       key={item.id}
@@ -811,10 +1049,10 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 <button
                   onClick={() => {
                     const defaults = {
-                      app: '', ide: '', plugin: '', cli: '',
+                      app: '',
                     };
                     setCustomPaths(defaults);
-                    void persistConfig({ customPaths: defaults }).then(loadConfigAndSystem);
+                    void persistConfig({ customPaths: defaults });
                   }}
                   className="px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.06] dark:hover:bg-white/10 text-[10px] font-semibold text-gray-600 dark:text-zinc-300 transition-colors cursor-pointer"
                 >
@@ -944,6 +1182,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </button>
               </div>
             </div>
+
+            {/* 任务日志守护（SSD 写入保护） */}
+            <TaskLogGuardCard
+              lang={lang}
+              showToast={(msg, isError) => showToast(isError ? 'error' : 'success', msg)}
+            />
 
             {/* 关于与开源社区 */}
             <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-5 shadow-2xs flex flex-col items-center gap-5">

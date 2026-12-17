@@ -9,7 +9,375 @@ const KEYRING_LEGACY_ACCOUNT: &str = "antigravity";
 const KEYRING_UNIFIED_ACCOUNT: &str = "antigravity-unified";
 const UNIFIED_SESSION_FLAG_FILE: &str = "antigravity-unified-session";
 
+#[cfg(target_os = "windows")]
+mod win_cred {
+    #![allow(clippy::upper_case_acronyms)]
+
+    use std::ffi::c_void;
+
+    pub(super) const CRED_TYPE_GENERIC: u32 = 1;
+    pub(super) const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+    #[repr(C)]
+    pub(super) struct FILETIME {
+        pub(super) dw_low_date_time: u32,
+        pub(super) dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    pub(super) struct CREDENTIALW {
+        pub(super) flags: u32,
+        pub(super) cred_type: u32,
+        pub(super) target_name: *const u16,
+        pub(super) comment: *const u16,
+        pub(super) last_written: FILETIME,
+        pub(super) credential_blob_size: u32,
+        pub(super) credential_blob: *const u8,
+        pub(super) persist: u32,
+        pub(super) attribute_count: u32,
+        pub(super) attributes: *const c_void,
+        pub(super) target_alias: *const u16,
+        pub(super) user_name: *const u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        pub(super) fn CredReadW(
+            target_name: *const u16,
+            type_: u32,
+            flags: u32,
+            credential: *mut *mut CREDENTIALW,
+        ) -> i32;
+        pub(super) fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
+        pub(super) fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
+        pub(super) fn CredFree(buffer: *mut c_void);
+    }
+}
+
+pub(super) fn uses_unified_app_keyring(version: &str) -> bool {
+    crate::version::compare_version(version, "2.40.0") != std::cmp::Ordering::Less
+}
+
+pub(super) fn requires_unified_app_keyring(
+    version: Option<&str>,
+    marker_exists: bool,
+    _scope_exists: bool,
+) -> bool {
+    // Only ~/.gemini/antigravity-unified-session indicates an active unified session.
+    // credential-user-scope is a language_server session cache present since 2.34+ and on
+    // unmigrated 2.40.0 installs that still use legacy gemini/antigravity credentials.
+    if !marker_exists {
+        return false;
+    }
+    version.map(uses_unified_app_keyring).unwrap_or(true)
+}
+
+pub(super) fn unified_app_payload(raw: &str, account: &crate::types::Account) -> Result<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let raw = raw.trim();
+    let encoded = raw.starts_with("go-keyring-base64:");
+    let decoded = if let Some(value) = raw.strip_prefix("go-keyring-base64:") {
+        String::from_utf8(STANDARD.decode(value.trim())?)?
+    } else {
+        raw.to_owned()
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&decoded)?;
+    let object = value
+        .as_object_mut()
+        .context("Unified credential is not an object")?;
+    let token = object
+        .get_mut("token")
+        .and_then(|v| v.as_object_mut())
+        .context("Unified credential has no token object")?;
+    let raw_expiry = account
+        .token
+        .expiry_timestamp
+        .unwrap_or_else(|| chrono::Utc::now().timestamp() + 3600);
+    let expiry = if raw_expiry > 10_000_000_000 {
+        raw_expiry / 1000
+    } else {
+        raw_expiry
+    };
+    let expiry = chrono::DateTime::from_timestamp(expiry, 0)
+        .context("Invalid token expiry")?
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    token.insert(
+        "access_token".into(),
+        account.token.access_token.clone().into(),
+    );
+    token.insert(
+        "refresh_token".into(),
+        account.token.refresh_token.clone().into(),
+    );
+    token.insert("token_type".into(), "Bearer".into());
+    token.insert("expiry".into(), expiry.into());
+    token.insert("expires_in".into(), 3599.into());
+    object.insert("id_token_email".into(), account.email.clone().into());
+    object.insert(
+        "id_token".into(),
+        serde_json::to_value(&account.token.id_token)?,
+    );
+    let json = serde_json::to_string(&value)?;
+    Ok(if encoded {
+        format!("go-keyring-base64:{}", STANDARD.encode(json))
+    } else {
+        json
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn security_output(
+    mut command: std::process::Command,
+    input: Option<&[u8]>,
+) -> Result<std::process::Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().context("Failed to start security")?;
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .context("Missing security stdin")?
+            .write_all(input)?;
+    }
+    let pid = child.id();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(result) => Ok(result?),
+        Err(_) => {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+            anyhow::bail!("macOS Keychain operation timed out")
+        }
+    }
+}
+
+pub(super) fn sync_unified_with<F, W>(
+    account: &crate::types::Account,
+    marker_exists: bool,
+    _credential_user_scope_exists: bool,
+    read: F,
+    write: W,
+) -> Result<()>
+where
+    F: Fn() -> Result<Option<String>>,
+    W: Fn(&str) -> Result<()>,
+{
+    // Preserve client-owned metadata; never replace an unknown unified format or create one by guesswork.
+    let Some(old) = read()? else {
+        if marker_exists {
+            anyhow::bail!("Antigravity antigravity-unified-session marker is present but its unified Keychain credential is unavailable; please sign in once in Antigravity App to rebuild unified credentials");
+        }
+        return Ok(());
+    };
+    let updated =
+        unified_app_payload(&old, account).context("Unsupported unified credential format")?;
+    write(&updated)?;
+    let actual = read()?.context("Unified Keychain credential disappeared after writing")?;
+    if actual.trim() != updated {
+        anyhow::bail!("Unified Keychain credential verification failed");
+    }
+    Ok(())
+}
+
 impl SwitchEngine {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(super) fn sync_unified_app_keyring(account: &crate::types::Account) -> Result<()> {
+        let marker = dirs::home_dir()
+            .map(|home| home.join(".gemini/antigravity-unified-session").exists())
+            .unwrap_or(false);
+        let version = if marker {
+            match crate::version::get_antigravity_version() {
+                Ok(version) => Some(version.short_version),
+                Err(error) => {
+                    tracing::warn!(
+                        "Cannot determine Antigravity version while antigravity-unified-session marker exists; refusing an unverified legacy fallback: {}",
+                        error
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let requires_unified = requires_unified_app_keyring(version.as_deref(), marker, false);
+        #[cfg(target_os = "macos")]
+        {
+            Self::sync_unified_app_keyring_in(account, requires_unified, false, None)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::sync_unified_app_keyring_windows(account, requires_unified)
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sync_unified_app_keyring_windows(
+        account: &crate::types::Account,
+        marker: bool,
+    ) -> Result<()> {
+        use crate::switcher::keyring::win_cred::{
+            CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+            CRED_TYPE_GENERIC, FILETIME,
+        };
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr;
+
+        const ERROR_NOT_FOUND: i32 = 1168;
+
+        let target = "gemini:antigravity-unified";
+        let user = "antigravity-unified";
+        let target_wide: Vec<u16> = std::ffi::OsStr::new(target)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let user_wide: Vec<u16> = std::ffi::OsStr::new(user)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let read = || -> Result<Option<String>> {
+            let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
+            let ok =
+                unsafe { CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NOT_FOUND) {
+                    return Ok(None);
+                }
+                anyhow::bail!("Cannot read unified Windows credential: {}", err);
+            }
+            if cred_ptr.is_null() {
+                return Ok(None);
+            }
+            let result = unsafe {
+                let cred = &*cred_ptr;
+                let bytes = if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(
+                        cred.credential_blob,
+                        cred.credential_blob_size as usize,
+                    )
+                };
+                String::from_utf8(bytes.to_vec())
+                    .context("Unified Windows credential is not valid UTF-8")
+            };
+            unsafe {
+                CredFree(cred_ptr as *mut std::ffi::c_void);
+            }
+            result.map(Some)
+        };
+
+        let write = |value: &str| -> Result<()> {
+            let secret = value.as_bytes();
+            let cred = CREDENTIALW {
+                flags: 0,
+                cred_type: CRED_TYPE_GENERIC,
+                target_name: target_wide.as_ptr(),
+                comment: ptr::null(),
+                last_written: FILETIME {
+                    dw_low_date_time: 0,
+                    dw_high_date_time: 0,
+                },
+                credential_blob_size: secret.len() as u32,
+                credential_blob: secret.as_ptr(),
+                persist: CRED_PERSIST_LOCAL_MACHINE,
+                attribute_count: 0,
+                attributes: ptr::null(),
+                target_alias: ptr::null(),
+                user_name: user_wide.as_ptr(),
+            };
+            let ok = unsafe { CredWriteW(&cred, 0) };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                anyhow::bail!("Cannot update unified Windows credential: {}", err);
+            }
+            Ok(())
+        };
+
+        sync_unified_with(account, marker, false, read, write)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn sync_unified_app_keyring_in(
+        account: &crate::types::Account,
+        marker: bool,
+        credential_user_scope: bool,
+        keychain: Option<&std::path::Path>,
+    ) -> Result<()> {
+        let read = || -> Result<Option<String>> {
+            let mut cmd = std::process::Command::new("security");
+            cmd.args([
+                "find-generic-password",
+                "-s",
+                "gemini",
+                "-a",
+                "antigravity-unified",
+                "-w",
+            ]);
+            if let Some(path) = keychain {
+                cmd.arg(path);
+            }
+            let output = security_output(cmd, None)?;
+            if output.status.success() {
+                return Ok(Some(String::from_utf8(output.stdout)?));
+            }
+            if output.status.code() == Some(44) {
+                return Ok(None);
+            }
+            anyhow::bail!(
+                "Cannot read unified Keychain credential (status {:?})",
+                output.status.code()
+            )
+        };
+        let write = |value: &str| -> Result<()> {
+            let escaped = value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\r', "")
+                .replace('\n', "");
+            let path = keychain
+                .map(|p| {
+                    format!(
+                        " \"{}\"",
+                        p.to_string_lossy()
+                            .replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                    )
+                })
+                .unwrap_or_default();
+            let input = format!(
+                "add-generic-password -U -s \"gemini\" -a \"antigravity-unified\" -w \"{}\"{}\n",
+                escaped, path
+            );
+            let mut cmd = std::process::Command::new("security");
+            cmd.arg("-i");
+            let output = security_output(cmd, Some(input.as_bytes()))?;
+            if !output.status.success() {
+                anyhow::bail!(
+                    "Cannot update unified Keychain credential (status {:?})",
+                    output.status.code()
+                );
+            }
+            Ok(())
+        };
+        sync_unified_with(account, marker, credential_user_scope, read, write)
+    }
+
     /// 返回指定 `~/.gemini` 目录下的 Unified Session 标志文件路径
     pub(super) fn unified_session_flag_path_in_dir(gemini_dir: &Path) -> PathBuf {
         gemini_dir.join(UNIFIED_SESSION_FLAG_FILE)
@@ -42,12 +410,8 @@ impl SwitchEngine {
 
         #[cfg(target_os = "windows")]
         {
+            use crate::switcher::keyring::win_cred::{CredDeleteW, CRED_TYPE_GENERIC};
             use std::os::windows::ffi::OsStrExt;
-
-            #[link(name = "advapi32")]
-            extern "system" {
-                fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
-            }
 
             let target = format!("{}:{}", service, account);
             let target_wide: Vec<u16> = std::ffi::OsStr::new(&target)
@@ -55,7 +419,7 @@ impl SwitchEngine {
                 .chain(std::iter::once(0))
                 .collect();
             unsafe {
-                let _ = CredDeleteW(target_wide.as_ptr(), 1, 0);
+                let _ = CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0);
             }
         }
 
@@ -169,36 +533,12 @@ impl SwitchEngine {
 
         #[cfg(target_os = "windows")]
         {
+            use crate::switcher::keyring::win_cred::{
+                CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
+                CRED_TYPE_GENERIC, FILETIME,
+            };
             use std::os::windows::ffi::OsStrExt;
             use std::ptr;
-
-            #[repr(C)]
-            struct FILETIME {
-                dw_low_date_time: u32,
-                dw_high_date_time: u32,
-            }
-
-            #[repr(C)]
-            struct CREDENTIALW {
-                flags: u32,
-                cred_type: u32,
-                target_name: *const u16,
-                comment: *const u16,
-                last_written: FILETIME,
-                credential_blob_size: u32,
-                credential_blob: *const u8,
-                persist: u32,
-                attribute_count: u32,
-                attributes: *const std::ffi::c_void,
-                target_alias: *const u16,
-                user_name: *const u16,
-            }
-
-            #[link(name = "advapi32")]
-            extern "system" {
-                fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
-                fn CredDeleteW(target_name: *const u16, type_: u32, flags: u32) -> i32;
-            }
 
             let target = "gemini:antigravity";
             let user = "antigravity";
@@ -216,7 +556,7 @@ impl SwitchEngine {
 
             let cred = CREDENTIALW {
                 flags: 0,
-                cred_type: 1, // CRED_TYPE_GENERIC
+                cred_type: CRED_TYPE_GENERIC,
                 target_name: target_wide.as_ptr(),
                 comment: ptr::null(),
                 last_written: FILETIME {
@@ -225,7 +565,7 @@ impl SwitchEngine {
                 },
                 credential_blob_size: secret.len() as u32,
                 credential_blob: secret.as_ptr(),
-                persist: 2, // CRED_PERSIST_LOCAL_MACHINE
+                persist: CRED_PERSIST_LOCAL_MACHINE,
                 attribute_count: 0,
                 attributes: ptr::null(),
                 target_alias: ptr::null(),
@@ -233,7 +573,7 @@ impl SwitchEngine {
             };
 
             unsafe {
-                let _ = CredDeleteW(target_wide.as_ptr(), 1, 0);
+                let _ = CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0);
                 if CredWriteW(&cred, 0) == 0 {
                     let err = std::io::Error::last_os_error();
                     tracing::warn!("[Keyring] Windows CredWriteW failed: {}", err);
@@ -294,10 +634,6 @@ impl SwitchEngine {
                 tracing::warn!("[Keyring] Linux default collection write notice: {}", e);
             }
         }
-
-        // 切号后退出 Unified Login 槽位：清除遗留的 antigravity-unified 条目与 antigravity-unified-session 标志
-        Self::delete_keyring_entry(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT);
-        Self::clear_unified_session_flag();
 
         Ok(())
     }
@@ -381,8 +717,6 @@ impl SwitchEngine {
 
     /// 清理指定目录集合下的陈旧会话 scope 与登录状态缓存（纯路径版本，便于单测）
     pub(super) fn clean_stale_session_caches_in_dirs(gemini_dir: &Path, app_data_dirs: &[PathBuf]) {
-        let _ = fs::remove_file(Self::unified_session_flag_path_in_dir(gemini_dir));
-
         let clean_dir = |dir: &Path| {
             if !dir.exists() {
                 return;
@@ -506,41 +840,11 @@ impl SwitchEngine {
 
         #[cfg(target_os = "windows")]
         {
+            use crate::switcher::keyring::win_cred::{
+                CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+            };
             use std::os::windows::ffi::OsStrExt;
             use std::ptr;
-
-            #[repr(C)]
-            struct FILETIME {
-                dw_low_date_time: u32,
-                dw_high_date_time: u32,
-            }
-
-            #[repr(C)]
-            struct CREDENTIALW {
-                flags: u32,
-                cred_type: u32,
-                target_name: *const u16,
-                comment: *const u16,
-                last_written: FILETIME,
-                credential_blob_size: u32,
-                credential_blob: *mut u8,
-                persist: u32,
-                attribute_count: u32,
-                attributes: *const std::ffi::c_void,
-                target_alias: *const u16,
-                user_name: *const u16,
-            }
-
-            #[link(name = "advapi32")]
-            extern "system" {
-                fn CredReadW(
-                    target_name: *const u16,
-                    type_: u32,
-                    flags: u32,
-                    credential: *mut *mut CREDENTIALW,
-                ) -> i32;
-                fn CredFree(buffer: *mut std::ffi::c_void);
-            }
 
             let target = format!("{}:{}", service, account);
             let target_wide: Vec<u16> = std::ffi::OsStr::new(&target)
@@ -549,7 +853,8 @@ impl SwitchEngine {
                 .collect();
             let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
             unsafe {
-                if CredReadW(target_wide.as_ptr(), 1, 0, &mut cred_ptr) != 0 && !cred_ptr.is_null()
+                if CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) != 0
+                    && !cred_ptr.is_null()
                 {
                     let cred = &*cred_ptr;
                     let slice = std::slice::from_raw_parts(

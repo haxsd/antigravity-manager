@@ -278,6 +278,36 @@ export interface UpdateSnapshot {
   updated_via_brew: boolean;
 }
 
+export interface TaskLogEntry {
+  source: string;
+  sessionId: string;
+  fileName: string;
+  path: string;
+  dirPath: string;
+  sizeBytes: number;
+  sizeDeltaBytes: number;
+  isActive: boolean;
+  estimatedWriteRateBps: number;
+  modifiedEpochSecs: number;
+}
+
+export interface TaskLogScanReport {
+  thresholdMb: number;
+  totalLogsScanned: number;
+  oversizedCount: number;
+  activeOversizedCount: number;
+  totalOversizedBytes: number;
+  ruleInstalled: boolean;
+  rulePath: string;
+  entries: TaskLogEntry[];
+}
+
+export interface CleanTaskLogsResult {
+  removedCount: number;
+  freedBytes: number;
+  skippedActiveCount: number;
+}
+
 export interface SystemInfo {
   app_version?: string;
   platform?: string;
@@ -981,6 +1011,41 @@ export const api = {
   async bridgeRestoreCheckpoint(id: string): Promise<BridgeCheckpointSummary> {
     if (!isTauri()) throw new Error('仅桌面端可用');
     return invokeTauri<BridgeCheckpointSummary>('bridge_restore_checkpoint', { id });
+  },
+
+  // ---------------- 26. 后台任务日志守护 ----------------
+
+  async scanTaskLogs(thresholdMb = 5): Promise<TaskLogScanReport> {
+    if (!isTauri()) {
+      return {
+        thresholdMb,
+        totalLogsScanned: 0,
+        oversizedCount: 0,
+        activeOversizedCount: 0,
+        totalOversizedBytes: 0,
+        ruleInstalled: false,
+        rulePath: '~/.gemini/GEMINI.md',
+        entries: [],
+      };
+    }
+    return invokeTauri<TaskLogScanReport>('scan_task_logs', { thresholdMb });
+  },
+
+  async cleanStaleTaskLogs(thresholdMb = 5): Promise<CleanTaskLogsResult> {
+    if (!isTauri()) {
+      return { removedCount: 0, freedBytes: 0, skippedActiveCount: 0 };
+    }
+    return invokeTauri<CleanTaskLogsResult>('clean_stale_task_logs', { thresholdMb });
+  },
+
+  async setTaskLogGuardRule(enabled: boolean): Promise<boolean> {
+    if (!isTauri()) return enabled;
+    return invokeTauri<boolean>('set_task_log_guard_rule', { enabled });
+  },
+
+  async openTaskLogDir(dirPath: string): Promise<void> {
+    if (!isTauri()) return;
+    return invokeTauri<void>('open_task_log_dir', { dirPath });
   },
 
 };
