@@ -236,12 +236,6 @@ enum Commands {
         account: String,
     },
 
-    /// 🆔 Regenerate device profile / fingerprint for an account
-    DeviceReset {
-        /// Account email, ID, or prefix
-        account: String,
-    },
-
     /// ↕️ Reorder persisted accounts by ID list
     Reorder {
         /// Ordered list of account IDs
@@ -479,15 +473,6 @@ async fn main() -> Result<()> {
             println!(
                 "{}",
                 format!("🔓 Cleared 403/validation lock for {}", acc.email)
-                    .green()
-                    .bold()
-            );
-        }
-        Some(Commands::DeviceReset { account }) => {
-            let acc = manager.regenerate_device_profile(&account)?;
-            println!(
-                "{}",
-                format!("🆔 Regenerated device profile for {}", acc.email)
                     .green()
                     .bold()
             );

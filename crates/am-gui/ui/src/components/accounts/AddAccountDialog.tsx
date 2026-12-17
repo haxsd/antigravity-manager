@@ -33,7 +33,7 @@ export function AddAccountDialog({
   reauthEmail,
 }: AddAccountDialogProps) {
   const [activeTab, setActiveTab] = useState<'oauth' | 'token' | 'import'>(
-    isTauri() ? 'oauth' : 'token'
+    isTauri() ? 'import' : 'token'
   );
   const [accountType, setAccountType] = useState<'personal' | 'enterprise'>('personal');
   const [refreshToken, setRefreshToken] = useState('');
@@ -66,9 +66,14 @@ export function AddAccountDialog({
 
   useEffect(() => {
     if (isOpen) {
+      setActiveTab(isTauri() ? (reauthEmail ? 'oauth' : 'import') : 'token');
       resetState();
     }
-  }, [isOpen, activeTab]);
+  }, [isOpen, reauthEmail]);
+
+  useEffect(() => {
+    resetState();
+  }, [activeTab]);
 
   // Listen for generated OAuth URL event
   useEffect(() => {
@@ -400,18 +405,18 @@ export function AddAccountDialog({
             : tUi(lang, 'add_acc_title')}
         </h3>
 
-        {/* 3-Tab 导航 */}
+        {/* 3-Tab 导航（默认主推本地导入，OAuth 降为备选） */}
         <div className="bg-gray-100 dark:bg-zinc-900 p-1 rounded-xl mb-4 grid grid-cols-3 gap-1 border border-gray-200/60 dark:border-zinc-800">
           <button
             type="button"
-            onClick={() => setActiveTab('oauth')}
+            onClick={() => setActiveTab('import')}
             className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-              activeTab === 'oauth'
+              activeTab === 'import'
                 ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                 : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
             }`}
           >
-            {tUi(lang, 'add_acc_tab_oauth')}
+            {tUi(lang, 'add_acc_tab_import')}
           </button>
           <button
             type="button"
@@ -426,14 +431,14 @@ export function AddAccountDialog({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('import')}
+            onClick={() => setActiveTab('oauth')}
             className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-              activeTab === 'import'
+              activeTab === 'oauth'
                 ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                 : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
             }`}
           >
-            {tUi(lang, 'add_acc_tab_import')}
+            {tUi(lang, 'add_acc_tab_oauth')}
           </button>
         </div>
 
@@ -494,9 +499,12 @@ export function AddAccountDialog({
         )}
 
         <div className="min-h-[200px]">
-          {/* Tab 1: OAuth */}
+          {/* Tab 3 (备选): OAuth */}
           {activeTab === 'oauth' && (
             <div className="space-y-5 py-2">
+              <div className="px-3.5 py-2.5 rounded-xl text-xs font-medium bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 text-amber-800 dark:text-amber-200 leading-relaxed">
+                {tUi(lang, 'add_acc_oauth_fallback_notice')}
+              </div>
               <div className="text-center space-y-2.5">
                 <div className="bg-blue-50 dark:bg-blue-500/10 p-5 rounded-full w-16 h-16 mx-auto flex items-center justify-center">
                   <Globe className="w-8 h-8 text-blue-500" />
@@ -612,13 +620,16 @@ export function AddAccountDialog({
             </div>
           )}
 
-          {/* Tab 3: Local & Custom DB Import */}
+          {/* Tab 1 (主推): Local & Custom DB Import */}
           {activeTab === 'import' && (
             <div className="space-y-3 py-2">
               <div className="space-y-1.5">
                 <h4 className="font-semibold text-sm flex items-center gap-2 text-gray-900 dark:text-zinc-100">
                   <Database className="w-4 h-4 text-blue-500" />
                   {tUi(lang, 'add_acc_import_title')}
+                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold border border-emerald-200/70 dark:border-emerald-500/25">
+                    {tUi(lang, 'add_acc_import_recommended_badge')}
+                  </span>
                 </h4>
                 <p className="text-xs text-gray-500 dark:text-zinc-400 leading-relaxed">
                   {tUi(lang, 'add_acc_import_desc')}
@@ -629,9 +640,9 @@ export function AddAccountDialog({
                 type="button"
                 onClick={handleImportDb}
                 disabled={status === 'loading' || status === 'success'}
-                className="w-full px-4 py-3 bg-gray-50 dark:bg-zinc-900 text-gray-700 dark:text-zinc-200 text-xs font-medium rounded-xl border border-gray-200 dark:border-zinc-700 hover:bg-blue-50 dark:hover:bg-blue-500/10 hover:border-blue-300 dark:hover:border-blue-500/30 hover:text-blue-600 dark:hover:text-blue-400 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="w-full px-4 py-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
-                <CheckCircle2 className="w-4 h-4 text-blue-500" />
+                <CheckCircle2 className="w-4 h-4" />
                 {tUi(lang, 'add_acc_import_btn_db')}
               </button>
 

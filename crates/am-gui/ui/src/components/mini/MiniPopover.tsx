@@ -20,7 +20,6 @@ import { api, HostTarget, BackendAccount, ActiveHostStatus, isTauri } from '../.
 import { tUi } from '../../i18n/ui';
 import {
   extractAccountPoolQuota,
-  isAccountQuotaStale,
   ParsedPoolQuota,
   PoolWindowQuota,
   useHideClaudeQuota,
@@ -543,34 +542,6 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
     () => extractAccountPoolQuota(activeAccountForHost, 'gemini'),
     [activeAccountForHost]
   );
-
-  // 当前活跃账号若缓存已过期（例如 5h 重置点已过或超 5 分钟未同步），静默触发一次真实接口保鲜（单账号 60s 节流防抖）
-  const autoRefreshedAtRef = useRef<Map<string, number>>(new Map());
-  useEffect(() => {
-    if (viewMode !== 'switch') return;
-    if (!activeAccountForHost || !isAccountQuotaStale(activeAccountForHost)) return;
-    const accId = activeAccountForHost.id;
-    const now = Date.now();
-    const lastAttempt = autoRefreshedAtRef.current.get(accId) || 0;
-    if (now - lastAttempt < 60_000) return;
-
-    autoRefreshedAtRef.current.set(accId, now);
-    let cancelled = false;
-    setIsRefreshing(true);
-    void api
-      .refreshAccountQuota(accId)
-      .then(() => {
-        if (!cancelled) return loadData();
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setIsRefreshing(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAccountForHost, viewMode, loadData]);
 
   // 候选账号列表严格遵循主窗口「账号管理」页的排序模式（tier_desc / name_asc / custom / health_default）
   const healthyCandidates = useMemo(() => {

@@ -210,22 +210,6 @@ impl SwitchEngine {
             );
         }
 
-        // 5. 设备指纹与会话隔离
-        if let Some(ref profile) = account.device_profile {
-            let _ = conn.execute(
-                "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('storage.serviceMachineId', ?1)",
-                [&profile.dev_device_id],
-            );
-            let _ = conn.execute(
-                "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('telemetry.serviceMachineId', ?1)",
-                [&profile.dev_device_id],
-            );
-            let _ = conn.execute(
-                "DELETE FROM ItemTable WHERE key = 'telemetry.currentSessionId'",
-                [],
-            );
-        }
-
         // 6. 免责声明、安全条款确认与旧会话历史标识清理
         let _ = disclaimer::DisclaimerBypass::apply_to_db(&conn);
         let _ = disclaimer::DisclaimerBypass::apply_onboarding_to_db(
@@ -599,36 +583,6 @@ impl SwitchEngine {
         None
     }
 
-    /// 写入设备指纹到 storage.json
-    pub fn write_device_profile_storage(
-        app_folder: &str,
-        profile: &crate::types::DeviceProfile,
-    ) -> Result<()> {
-        if let Some(user_storage) = Self::resolve_app_user_storage_dir(app_folder) {
-            if user_storage.exists() {
-                let storage_json_path = user_storage.join("storage.json");
-                let mut root: serde_json::Value = if storage_json_path.exists() {
-                    let s = fs::read_to_string(&storage_json_path).unwrap_or_default();
-                    serde_json::from_str(&s).unwrap_or(serde_json::json!({}))
-                } else {
-                    serde_json::json!({})
-                };
-
-                root["telemetry.machineId"] = serde_json::Value::String(profile.machine_id.clone());
-                root["telemetry.macMachineId"] =
-                    serde_json::Value::String(profile.mac_machine_id.clone());
-                root["telemetry.devDeviceId"] =
-                    serde_json::Value::String(profile.dev_device_id.clone());
-                root["telemetry.sqmId"] = serde_json::Value::String(profile.sqm_id.clone());
-                root["storage.serviceMachineId"] =
-                    serde_json::Value::String(profile.dev_device_id.clone());
-
-                let _ = fs::write(storage_json_path, serde_json::to_string_pretty(&root)?);
-            }
-        }
-        Ok(())
-    }
-
     /// 同步 Electron 经典版/IDE 专属全局持久化配置 (app_storage.json) 中的条款与协议状态，
     /// 支持 --user-data-dir、Portable 模式与标准路径，彻底消除切号后 Terms of Service 弹窗 (Fixes #4026)
     pub fn sync_classic_app_storage_onboarding(app_folder: &str, email: &str, is_gcp_tos: bool) {
@@ -710,10 +664,6 @@ impl SwitchEngine {
         account: &crate::types::Account,
         require_sqlite: bool,
     ) -> Result<()> {
-        if let Some(ref profile) = account.device_profile {
-            let _ = Self::write_device_profile_storage(app_folder, profile);
-        }
-
         Self::sync_classic_app_storage_onboarding(
             app_folder,
             &account.email,

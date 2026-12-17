@@ -291,17 +291,6 @@ async fn import_from_custom_db(
 }
 
 #[tauri::command]
-fn regenerate_device_profile(
-    state: tauri::State<'_, AntigravityManager>,
-    account_id: String,
-) -> Result<AccountView, String> {
-    state
-        .regenerate_device_profile(&account_id)
-        .map(AccountView::from)
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 fn clear_account_forbidden(
     state: tauri::State<'_, AntigravityManager>,
     account_id: String,
@@ -775,7 +764,6 @@ pub fn run() {
             submit_oauth_code,
             import_from_local_db,
             import_from_custom_db,
-            regenerate_device_profile,
             clear_account_forbidden,
             disable_account,
             enable_account,

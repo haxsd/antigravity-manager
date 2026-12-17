@@ -3,22 +3,17 @@ pub mod fingerprint;
 use crate::types::{ModelQuota, QuotaGroup, QuotaSummary};
 use serde_json::Value;
 
-/// Google 官方三大内部控制面端点 (按官方故障自愈优先级排序: Daily -> Sandbox -> Prod)
-const LOAD_PROJECT_ENDPOINTS: [&str; 3] = [
+/// Google 官方内部控制面端点 (按官方故障自愈优先级排序: Daily -> Prod)
+const LOAD_PROJECT_ENDPOINTS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
     "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
 ];
 
-const FETCH_MODELS_ENDPOINTS: [&str; 2] = [
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
-];
+const FETCH_MODELS_ENDPOINTS: [&str; 1] =
+    ["https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"];
 
-const USER_QUOTA_SUMMARY_ENDPOINTS: [&str; 2] = [
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
-];
+const USER_QUOTA_SUMMARY_ENDPOINTS: [&str; 1] =
+    ["https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"];
 
 /// 官方配额请求返回的结构化结果，包含可能的自愈诊断
 #[derive(Debug)]
@@ -151,7 +146,7 @@ impl QuotaClient {
         (None, last_status, last_err_body, last_net_err)
     }
 
-    /// 第二步：并发查询 retrieveUserQuotaSummary（双轨 5h/weekly 分组配额）与 fetchAvailableModels（全模型配额明细），
+    /// 第二步：克制顺序查询 retrieveUserQuotaSummary（双轨 5h/weekly 分组配额）与 fetchAvailableModels（全模型配额明细），
     /// 合并产出完整 QuotaSummary 并包含错误模式自愈分析
     pub async fn fetch_quota_safe(
         &self,
@@ -164,10 +159,22 @@ impl QuotaClient {
             serde_json::json!({})
         };
 
-        let (summary_res, models_res) = tokio::join!(
-            self.post_first_ok(&USER_QUOTA_SUMMARY_ENDPOINTS, access_token, &body),
-            self.post_first_ok(&FETCH_MODELS_ENDPOINTS, access_token, &body),
-        );
+        let summary_res = self
+            .post_first_ok(&USER_QUOTA_SUMMARY_ENDPOINTS, access_token, &body)
+            .await;
+
+        if summary_res.0.is_none()
+            && (summary_res.1 == reqwest::StatusCode::UNAUTHORIZED
+                || summary_res.1 == reqwest::StatusCode::FORBIDDEN)
+        {
+            return Self::diagnose_error_status(summary_res.1, &summary_res.2, &summary_res.3);
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let models_res = self
+            .post_first_ok(&FETCH_MODELS_ENDPOINTS, access_token, &body)
+            .await;
 
         if summary_res.0.is_some() || models_res.0.is_some() {
             let summary =
@@ -183,7 +190,14 @@ impl QuotaClient {
             (models_res.1, models_res.2, models_res.3)
         };
 
-        // 诊断错误原因，判断是否需要标记为 Disable
+        Self::diagnose_error_status(last_status, &last_err_body, &last_net_err)
+    }
+
+    fn diagnose_error_status(
+        last_status: reqwest::StatusCode,
+        last_err_body: &str,
+        last_net_err: &Option<String>,
+    ) -> QuotaFetchResult {
         if last_status == reqwest::StatusCode::UNAUTHORIZED {
             return QuotaFetchResult::NeedDisable {
                 reason: "Token expired or revoked by Google (401)".to_string(),
@@ -206,7 +220,7 @@ impl QuotaClient {
 
         if last_status == reqwest::StatusCode::OK {
             if let Some(net_err) = last_net_err {
-                return QuotaFetchResult::TransientError(net_err);
+                return QuotaFetchResult::TransientError(net_err.clone());
             }
         }
 
@@ -521,5 +535,23 @@ mod tests {
         // 5h=93.62%, weekly=87.54%，真实可用瓶颈水位取较小值 87.54%
         assert!((merged.gemini_percentage.unwrap() - 87.54359).abs() < 0.01);
         assert!((merged.claude_percentage.unwrap() - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn excludes_sandbox_endpoints() {
+        for endpoints in [
+            &LOAD_PROJECT_ENDPOINTS[..],
+            &FETCH_MODELS_ENDPOINTS[..],
+            &USER_QUOTA_SUMMARY_ENDPOINTS[..],
+        ] {
+            assert!(!endpoints.is_empty());
+            for ep in endpoints {
+                assert!(
+                    !ep.contains("sandbox.googleapis.com"),
+                    "sandbox endpoint should be removed: {}",
+                    ep
+                );
+            }
+        }
     }
 }

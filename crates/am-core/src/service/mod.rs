@@ -472,7 +472,11 @@ impl CoreDaemonService {
             }
 
             if polled_idx > 0 {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                let delay_ms: u64 = {
+                    use rand::Rng;
+                    rand::thread_rng().gen_range(1500..=3500)
+                };
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
             polled_idx += 1;
 
@@ -485,25 +489,41 @@ impl CoreDaemonService {
             }
 
             let token = &acc.token.access_token;
-            let metadata = self.quota_client.fetch_project_and_tier(token);
-            let (pid, fetched_tier, fetched_raw_tier, result) =
-                match acc.token.project_id.as_deref().filter(|p| !p.is_empty()) {
-                    Some(project) => {
-                        let ((_, tier, raw), quota) = tokio::join!(
-                            metadata,
-                            self.quota_client.fetch_quota_safe(token, Some(project))
-                        );
-                        (Some(project.to_owned()), tier, raw, quota)
-                    }
-                    None => {
-                        let (project, tier, raw) = metadata.await;
-                        let quota = self
-                            .quota_client
-                            .fetch_quota_safe(token, project.as_deref())
-                            .await;
-                        (project, tier, raw, quota)
-                    }
-                };
+            let need_load_code_assist = acc
+                .token
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+                || acc
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q.subscription_tier.as_deref())
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty();
+
+            let (pid, fetched_tier, fetched_raw_tier) = if need_load_code_assist {
+                let (project, tier, raw) = self.quota_client.fetch_project_and_tier(token).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                (project, tier, raw)
+            } else {
+                (
+                    acc.token.project_id.clone(),
+                    acc.quota.as_ref().and_then(|q| q.subscription_tier.clone()),
+                    acc.quota.as_ref().and_then(|q| q.raw_tier.clone()),
+                )
+            };
+
+            let effective_project = pid
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .or_else(|| acc.token.project_id.as_deref().filter(|p| !p.is_empty()));
+            let result = self
+                .quota_client
+                .fetch_quota_safe(token, effective_project)
+                .await;
             match result {
                 crate::quota::QuotaFetchResult::Success(mut summary) => {
                     self.clear_rate_limited(&acc.email);

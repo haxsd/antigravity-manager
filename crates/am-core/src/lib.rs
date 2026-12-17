@@ -2,7 +2,6 @@ pub use am_proxy;
 pub mod auth;
 pub mod config;
 pub mod context_monitor;
-pub mod device;
 pub mod ops_log;
 pub mod quota;
 pub mod runtime;
@@ -501,7 +500,10 @@ impl AntigravityManager {
         if need_refresh_token {
             let refreshed_token = match self
                 .oauth
-                .refresh_access_token(&account.token.refresh_token)
+                .refresh_access_token_with_client(
+                    &account.token.refresh_token,
+                    account.token.oauth_client_key.as_deref(),
+                )
                 .await
             {
                 Ok(tok) => tok,
@@ -532,16 +534,43 @@ impl AntigravityManager {
             }
         }
 
-        // 2. 通过 loadCodeAssist 拉取 Project ID 与权威订阅等级 (PRO / ULTRA / ENTERPRISE / FREE)
-        let (fetched_pid, fetched_tier, fetched_raw_tier) = self
-            .quota
-            .fetch_project_and_tier(&account.token.access_token)
-            .await;
-        if account.token.project_id.is_none() {
-            if let Some(pid) = fetched_pid {
-                account.token.project_id = Some(pid);
+        // 2. 仅在缺少 project_id 或 subscription_tier 时调用 loadCodeAssist，已有缓存直接复用
+        let need_load_code_assist = account
+            .token
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+            || account
+                .quota
+                .as_ref()
+                .and_then(|q| q.subscription_tier.as_deref())
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty();
+
+        let (_fetched_pid, fetched_tier, fetched_raw_tier) = if need_load_code_assist {
+            let (pid, tier, raw_tier) = self
+                .quota
+                .fetch_project_and_tier(&account.token.access_token)
+                .await;
+            if account.token.project_id.is_none() {
+                if let Some(pid_val) = pid.clone() {
+                    account.token.project_id = Some(pid_val);
+                }
             }
-        }
+            (pid, tier, raw_tier)
+        } else {
+            (
+                account.token.project_id.clone(),
+                account
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q.subscription_tier.clone()),
+                account.quota.as_ref().and_then(|q| q.raw_tier.clone()),
+            )
+        };
 
         // 3. 查询最新配额并自愈
         let fetch_res = self
@@ -594,15 +623,39 @@ impl AntigravityManager {
         }
     }
 
-    /// 批量并发刷新所有账号配额 (带请求节流与智能限频，防 429)
+    /// 批量刷新所有账号配额（跳过禁用/封禁号、60s 冷却去重、随机抖动节流，防 429 与高频暴露）
     pub async fn refresh_all_quotas(&self) -> Result<Vec<(String, Result<QuotaSummary>)>> {
+        const BATCH_REFRESH_COOLDOWN_SECS: i64 = 60;
         let summaries = self.storage.list_account_summaries()?;
         let mut results = Vec::new();
+        let mut outbound_count = 0usize;
 
-        for (idx, s) in summaries.into_iter().enumerate() {
-            if idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        for s in summaries {
+            let full = self.storage.get_account(&s.id)?;
+            if let Some(acc) = full {
+                if acc.disabled || acc.banned {
+                    continue;
+                }
+                let now = chrono::Utc::now().timestamp();
+                if let Some(quota) = acc.quota.as_ref() {
+                    if let Some(last_updated) = quota.last_updated {
+                        if now.saturating_sub(last_updated) < BATCH_REFRESH_COOLDOWN_SECS {
+                            results.push((s.email, Ok(quota.clone())));
+                            continue;
+                        }
+                    }
+                }
             }
+
+            if outbound_count > 0 {
+                let delay_ms: u64 = {
+                    use rand::Rng;
+                    rand::thread_rng().gen_range(1500..=3000)
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            outbound_count += 1;
+
             let res = self.refresh_account_quota(&s.id).await;
             results.push((s.email, res));
         }
@@ -660,12 +713,6 @@ impl AntigravityManager {
         let result: Result<Account> = (|| {
             let mut account = account;
             let _guard = SwitchGuard::acquire()?;
-
-            if account.device_profile.is_none() {
-                let profile = device::generate_device_profile();
-                account.device_profile = Some(profile);
-                let _ = self.storage.save_account(&account);
-            }
 
             on_progress(&SwitchProgressEvent::new(
                 &account.id,
@@ -944,16 +991,6 @@ impl AntigravityManager {
             .ok_or_else(|| anyhow!("Account reload failed: {}", acc.id))
     }
 
-    /// 重置/重新生成账号的设备指纹
-    pub fn regenerate_device_profile(&self, query: &str) -> Result<Account> {
-        let mut acc = self
-            .find_account(query)?
-            .ok_or_else(|| anyhow!("Account not found: {}", query))?;
-        acc.device_profile = Some(device::generate_device_profile());
-        self.storage.save_account(&acc)?;
-        Ok(acc)
-    }
-
     /// 获取本地纯数据库统计大盘 (零代理、零拦截，只读模式)
     pub fn get_local_usage_stats(&self) -> Result<MasterAnalyticsReport> {
         stats::StatsEngine::generate_master_report(&self.storage)
@@ -996,20 +1033,16 @@ impl AntigravityManager {
             acc.disabled = false;
             acc.disabled_reason = None;
             acc.disabled_at = None;
-            if acc.device_profile.is_none() {
-                acc.device_profile = Some(device::generate_device_profile());
-            }
             (id, acc)
         } else {
             let id = uuid::Uuid::new_v4().to_string();
-            let device_profile = device::generate_device_profile();
             let acc = Account {
                 id: id.clone(),
                 email: user_info.email,
                 name: user_info.name,
                 priority: Some(0),
                 token: token_info,
-                device_profile: Some(device_profile),
+                device_profile: None,
                 quota: None,
                 tags: normalize_tags(&[], &tags, true)?,
                 disabled: false,

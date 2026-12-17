@@ -620,22 +620,6 @@ export const api = {
     return typeof selected === 'string' ? selected : null;
   },
 
-  // 13. 重新生成并隔离设备指纹
-  async regenerateDeviceProfile(accountId: string): Promise<BackendAccount> {
-    if (!isTauri()) {
-      console.warn('[Web Mock] regenerateDeviceProfile:', accountId);
-      return {
-        id: accountId,
-        email: 'mock@example.com',
-        token: { has_refresh_token: false },
-        tags: [],
-        disabled: false,
-        banned: false,
-      };
-    }
-    return invokeTauri<BackendAccount>('regenerate_device_profile', { accountId });
-  },
-
   // 13.1 手动解除账号 403 锁定与验证限制
   async clearAccountForbidden(accountId: string): Promise<BackendAccount> {
     if (!isTauri()) {

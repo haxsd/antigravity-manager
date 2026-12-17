@@ -13,7 +13,6 @@ import {
   Eye,
   EyeOff,
   ArrowUpDown,
-  Fingerprint,
   MoreHorizontal,
   Check,
   X,
@@ -87,7 +86,6 @@ export interface AccountItem {
   banAppealUrl?: string;
   rawError?: string;
   hasRefreshToken?: boolean;
-  fingerprint?: string;
 }
 
 interface AccountCheckboxProps {
@@ -307,10 +305,9 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     currentOverId: string | null;
   } | null>(null);
 
-  // 弹窗状态 (指纹、标签管理、JSON导入导出、添加账号/重新授权、异常详情/申诉、删除确认)
+  // 弹窗状态 (标签管理、JSON导入导出、添加账号/重新授权、异常详情/申诉、删除确认)
   const [activeModal, setActiveModal] = useState<{
     type:
-      | 'fingerprint'
       | 'tags'
       | 'export'
       | 'import'
@@ -485,10 +482,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
             tier,
             tags: acc.tags || [],
             activeHosts: activeHostsList,
-            fingerprint:
-              acc.device_profile?.dev_device_id ||
-              acc.device_profile?.machine_id ||
-              'fp_isolated_default',
             isAbnormal,
             isDisabled,
             isBanned,
@@ -1104,23 +1097,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       setSwitchToast({ type: 'success', message: tUi(lang, 'settings_saved') });
     }
     setTimeout(() => setSwitchToast(null), 3500);
-  };
-
-  // 重新生成独立设备指纹
-  const handleRegenerateFingerprint = async (accountId: string) => {
-    try {
-      const updated = await api.regenerateDeviceProfile(accountId);
-      const newFp =
-        updated.device_profile?.dev_device_id || updated.device_profile?.machine_id || '';
-      setAccounts((prev) =>
-        prev.map((a) => (a.id === accountId ? { ...a, fingerprint: newFp } : a))
-      );
-      setSwitchToast({ type: 'success', message: tUi(lang, 'settings_saved') });
-    } catch (e: any) {
-      setSwitchToast({ type: 'error', message: e?.message || String(e) });
-    }
-    setTimeout(() => setSwitchToast(null), 3500);
-    setActiveModal(null);
   };
 
   // 导入备份包
@@ -1981,7 +1957,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                           })}
                         </div>
 
-                        {/* 第二行：操作工具条 (横向 5 个图标按钮并排平铺) */}
+                        {/* 第二行：操作工具条 (横向 4 个图标按钮并排平铺) */}
                         <div className="flex items-center justify-between w-full px-0.5 pt-0.5 border-t border-gray-200/40 dark:border-white/5">
                                                     <button
                             onClick={() => handleRefreshOne(acc.id)}
@@ -1989,14 +1965,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                             title={tUi(lang, 'refresh_quotas')}
                           >
                             <RefreshCw className="w-2.5 h-2.5" />
-                          </button>
-
-                          <button
-                            onClick={() => setActiveModal({ type: 'fingerprint', account: acc })}
-                            className="w-5 h-5 rounded hover:bg-white dark:hover:bg-[#202126] text-gray-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 transition-colors flex items-center justify-center cursor-pointer"
-                            title={tUi(lang, 'acc_device_profile')}
-                          >
-                            <Fingerprint className="w-2.5 h-2.5" />
                           </button>
 
                           <button
@@ -2311,7 +2279,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                     })}
                   </div>
 
-                  {/* 第二行：操作工具条 (横向 5 个图标按钮并排平铺，100% 对齐列表快捷控制台) */}
+                  {/* 第二行：操作工具条 (横向 4 个图标按钮并排平铺，100% 对齐列表快捷控制台) */}
                   <div className="flex items-center justify-between w-full px-1 pt-0.5 border-t border-gray-200/40 dark:border-white/5">
                                         <button
                       onClick={() => handleRefreshOne(acc.id)}
@@ -2319,14 +2287,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                       title={tUi(lang, 'refresh_quotas')}
                     >
                       <RefreshCw className="w-2.5 h-2.5" />
-                    </button>
-
-                    <button
-                      onClick={() => setActiveModal({ type: 'fingerprint', account: acc })}
-                      className="w-5 h-5 rounded hover:bg-white dark:hover:bg-[#202126] text-gray-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400 transition-colors flex items-center justify-center cursor-pointer"
-                      title={tUi(lang, 'acc_device_profile')}
-                    >
-                      <Fingerprint className="w-2.5 h-2.5" />
                     </button>
 
                     <button
@@ -2407,7 +2367,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
         reauthEmail={activeModal?.type === 'oauth' ? activeModal.account?.email : null}
       />
 
-      {/* 模态浮层：设备指纹 / 标签管理 / 导出备份 / 导入备份 / 异常诊断 / 删除确认 */}
+      {/* 模态浮层：标签管理 / 导出备份 / 导入备份 / 异常诊断 / 删除确认 */}
       {activeModal && activeModal.type !== 'oauth' && (
         <div
           className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in-0 duration-150"
@@ -2427,48 +2387,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
             >
               <X className="w-4 h-4" />
             </button>
-
-            {/* 1. 独立设备指纹模态 */}
-            {activeModal.type === 'fingerprint' && activeModal.account && (
-              <div className="space-y-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
-                    <Fingerprint className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
-                      {tUi(lang, 'acc_device_title')}
-                    </h3>
-                    <p className="text-xs text-gray-400">{activeModal.account.email}</p>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-xl bg-gray-50 dark:bg-zinc-900/60 border border-gray-200/60 dark:border-zinc-800 text-xs space-y-2">
-                  <div className="flex justify-between items-center text-gray-500">
-                    <span>{tUi(lang, 'acc_device_hash')}</span>
-                    <span className="font-mono text-gray-900 dark:text-zinc-100 font-semibold truncate max-w-[200px]" title={activeModal.account.fingerprint}>
-                      {activeModal.account.fingerprint || 'DEFAULT_ISOLATED_MAC_SONOMA'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-gray-500">
-                    <span>{tUi(lang, 'acc_device_status')}</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      {tUi(lang, 'acc_device_isolated_ok')}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    onClick={() => handleRegenerateFingerprint(activeModal.account!.id)}
-                    className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    {tUi(lang, 'acc_device_regen')}
-                  </button>
-                </div>
-              </div>
-            )}
 
             {/* 2. 标签管理模态 */}
             {activeModal.type === 'tags' && activeModal.account && (

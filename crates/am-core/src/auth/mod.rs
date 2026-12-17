@@ -152,6 +152,10 @@ impl OAuthClient {
         let res = self
             .client
             .post(GOOGLE_TOKEN_URL)
+            .header(
+                reqwest::header::USER_AGENT,
+                crate::quota::fingerprint::get_official_user_agent(),
+            )
             .form(&params)
             .send()
             .await?;
@@ -203,6 +207,10 @@ impl OAuthClient {
         let res = self
             .client
             .post(GOOGLE_TOKEN_URL)
+            .header(
+                reqwest::header::USER_AGENT,
+                crate::quota::fingerprint::get_official_user_agent(),
+            )
             .form(&params)
             .send()
             .await
@@ -244,7 +252,7 @@ impl OAuthClient {
             .await
     }
 
-    /// 按指定客户端刷新 Access Token；若客户端不匹配则自动回退尝试另一内置官方客户端
+    /// 按指定客户端刷新 Access Token；仅在未知客户端且明确为客户端不匹配错误时才回退另一内置客户端
     pub async fn refresh_access_token_with_client(
         &self,
         refresh_token: &str,
@@ -263,13 +271,7 @@ impl OAuthClient {
         {
             Ok(info) => Ok(info),
             Err((status, body)) => {
-                let lower = body.to_ascii_lowercase();
-                let is_client_mismatch = status == reqwest::StatusCode::BAD_REQUEST
-                    || status == reqwest::StatusCode::UNAUTHORIZED
-                    || status == reqwest::StatusCode::FORBIDDEN
-                    || lower.contains("unauthorized_client")
-                    || lower.contains("invalid_client");
-                if is_client_mismatch {
+                if Self::should_fallback_oauth_client(client_key, status, &body) {
                     if let Ok(info) = self
                         .refresh_with_credentials(
                             refresh_token,
@@ -292,11 +294,28 @@ impl OAuthClient {
         }
     }
 
+    fn should_fallback_oauth_client(
+        client_key: Option<&str>,
+        status: reqwest::StatusCode,
+        body: &str,
+    ) -> bool {
+        let has_known_client = client_key.map(str::trim).is_some_and(|k| !k.is_empty());
+        if has_known_client || !status.is_client_error() {
+            return false;
+        }
+        let lower = body.to_ascii_lowercase();
+        lower.contains("unauthorized_client") || lower.contains("invalid_client")
+    }
+
     /// 获取 Google 账号用户信息
     pub async fn fetch_user_info(&self, access_token: &str) -> Result<GoogleUserInfo> {
         let res = self
             .client
             .get(GOOGLE_USERINFO_URL)
+            .header(
+                reqwest::header::USER_AGENT,
+                crate::quota::fingerprint::get_official_user_agent(),
+            )
             .bearer_auth(access_token)
             .send()
             .await?;
@@ -338,5 +357,34 @@ mod tests {
         assert_eq!(resolved, BUILTIN_GCP_CLIENT_KEY);
         assert!(url_ent.contains(GCP_CLIENT_ID));
         assert!(url_ent.contains("include_granted_scopes=true"));
+    }
+
+    #[test]
+    fn oauth_fallback_only_for_unknown_client_mismatch() {
+        assert!(!OAuthClient::should_fallback_oauth_client(
+            Some("antigravity"),
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"unauthorized_client"}"#
+        ));
+        assert!(!OAuthClient::should_fallback_oauth_client(
+            None,
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_grant"}"#
+        ));
+        assert!(!OAuthClient::should_fallback_oauth_client(
+            None,
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error":"access_denied"}"#
+        ));
+        assert!(OAuthClient::should_fallback_oauth_client(
+            None,
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"unauthorized_client"}"#
+        ));
+        assert!(OAuthClient::should_fallback_oauth_client(
+            Some("  "),
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_client"}"#
+        ));
     }
 }

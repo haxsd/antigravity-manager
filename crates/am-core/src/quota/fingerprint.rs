@@ -4,9 +4,23 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const OFFICIAL_HUB_VERSION: &str = "2.33.0";
-pub const OFFICIAL_HUB_CL: &str = "1023160026";
+pub const OFFICIAL_HUB_VERSION: &str = "2.41.1";
+pub const OFFICIAL_HUB_CL: &str = "1044616450";
+
+#[cfg(target_os = "macos")]
+pub const HUB_FINGERPRINT_OS: &str = "darwin";
+#[cfg(target_os = "windows")]
 pub const HUB_FINGERPRINT_OS: &str = "windows";
+#[cfg(target_os = "linux")]
+pub const HUB_FINGERPRINT_OS: &str = "linux";
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+pub const HUB_FINGERPRINT_OS: &str = "linux";
+
+#[cfg(target_arch = "aarch64")]
+pub const HUB_FINGERPRINT_ARCH: &str = "arm64";
+#[cfg(target_arch = "x86_64")]
+pub const HUB_FINGERPRINT_ARCH: &str = "amd64";
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 pub const HUB_FINGERPRINT_ARCH: &str = "amd64";
 
 pub const HUB_RELEASES_URL: &str =
@@ -62,6 +76,13 @@ pub fn build_hub_user_agent(version: &str, cl: &str) -> String {
 pub fn detect_dynamic_fingerprint() -> HubFingerprint {
     if let Some((ver, cl, path)) = try_detect_local() {
         let ua = build_hub_user_agent(&ver, &cl);
+        tracing::info!(
+            version = %ver,
+            cl = %cl,
+            source = "local",
+            path = %path.display(),
+            "Detected local Antigravity hub fingerprint"
+        );
         HubFingerprint {
             version: ver,
             cl,
@@ -70,13 +91,30 @@ pub fn detect_dynamic_fingerprint() -> HubFingerprint {
             local_path: Some(path),
         }
     } else {
+        let ua = build_hub_user_agent(OFFICIAL_HUB_VERSION, OFFICIAL_HUB_CL);
+        tracing::warn!(
+            version = %OFFICIAL_HUB_VERSION,
+            cl = %OFFICIAL_HUB_CL,
+            source = "baseline",
+            "Local Antigravity fingerprint not detected; falling back to baseline"
+        );
         HubFingerprint {
             version: OFFICIAL_HUB_VERSION.to_string(),
             cl: OFFICIAL_HUB_CL.to_string(),
-            user_agent: build_hub_user_agent(OFFICIAL_HUB_VERSION, OFFICIAL_HUB_CL),
+            user_agent: ua,
             source: FingerprintSource::Baseline,
             local_path: None,
         }
+    }
+}
+
+/// 将客户端版本号规整为 Antigravity Hub 协议三段式版本 (e.g. "2.41.1.0" -> "2.41.1")
+pub fn normalize_hub_version(raw: &str) -> Option<String> {
+    let semver = crate::version::extract_semver(raw)?;
+    if is_acceptable_hub_version(&semver) {
+        Some(semver)
+    } else {
+        None
     }
 }
 
@@ -121,6 +159,27 @@ pub fn is_acceptable_hub_version(v: &str) -> bool {
 fn try_detect_local() -> Option<(String, String, PathBuf)> {
     let mut candidate_dirs = Vec::new();
 
+    if let Some(exe) = crate::version::locate_target_executable() {
+        let derived_dir = {
+            #[cfg(target_os = "macos")]
+            {
+                let s = exe.to_string_lossy();
+                if let Some(idx) = s.find(".app") {
+                    Some(PathBuf::from(&s[..idx + 4]))
+                } else {
+                    exe.parent().map(Path::to_path_buf)
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                exe.parent().map(Path::to_path_buf)
+            }
+        };
+        if let Some(dir) = derived_dir {
+            candidate_dirs.push(dir);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     {
         candidate_dirs.push(PathBuf::from("/Applications/Antigravity.app"));
@@ -147,8 +206,9 @@ fn try_detect_local() -> Option<(String, String, PathBuf)> {
         }
     }
 
+    let mut seen_dirs = std::collections::HashSet::new();
     for app_dir in candidate_dirs {
-        if !app_dir.exists() {
+        if !seen_dirs.insert(app_dir.clone()) || !app_dir.exists() {
             continue;
         }
 
@@ -181,6 +241,25 @@ fn try_detect_local() -> Option<(String, String, PathBuf)> {
 
 /// 从应用安装目录获取版本号
 fn detect_version_from_dir(app_dir: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let exe_path = app_dir.join("Antigravity.exe");
+        if exe_path.is_file() {
+            if let Ok(ver) = crate::version::get_antigravity_version_with_path(Some(&exe_path)) {
+                if let Some(norm) = normalize_hub_version(&ver.short_version) {
+                    return Some(norm);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok(ver) = crate::version::get_antigravity_version_with_path(Some(app_dir)) {
+        if let Some(norm) = normalize_hub_version(&ver.short_version) {
+            return Some(norm);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     {
         let plist_path = app_dir.join("Contents/Info.plist");
@@ -191,8 +270,10 @@ fn detect_version_from_dir(app_dir: &Path) -> Option<String> {
                     if let Some(s_idx) = rest.find("<string>") {
                         let after_s = &rest[s_idx + 8..];
                         if let Some(e_idx) = after_s.find("</string>") {
-                            let ver = after_s[..e_idx].trim().to_string();
-                            return Some(ver);
+                            let ver = after_s[..e_idx].trim();
+                            if let Some(norm) = normalize_hub_version(ver) {
+                                return Some(norm);
+                            }
                         }
                     }
                 }
@@ -205,7 +286,9 @@ fn detect_version_from_dir(app_dir: &Path) -> Option<String> {
         if let Ok(content) = std::fs::read_to_string(pkg_json) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
                 if let Some(v) = val.get("version").and_then(|v| v.as_str()) {
-                    return Some(v.to_string());
+                    if let Some(norm) = normalize_hub_version(v) {
+                        return Some(norm);
+                    }
                 }
             }
         }
@@ -260,4 +343,48 @@ pub fn extract_cl_from_binary(path: &Path) -> Option<String> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_hub_versions() {
+        assert_eq!(
+            normalize_hub_version("2.41.1.0"),
+            Some("2.41.1".to_string())
+        );
+        assert_eq!(normalize_hub_version("2.41.1"), Some("2.41.1".to_string()));
+        assert_eq!(normalize_hub_version("44.9.1"), None);
+        assert_eq!(normalize_hub_version("1.16.5"), None);
+    }
+
+    #[test]
+    fn builds_platform_hub_user_agent() {
+        let ua = build_hub_user_agent("2.41.1", "1044616450");
+        assert!(ua.starts_with("antigravity/hub/2.41.1 (aidev_client; "));
+        assert!(ua.contains(&format!("os_type={}", HUB_FINGERPRINT_OS)));
+        assert!(ua.contains(&format!("arch={}", HUB_FINGERPRINT_ARCH)));
+        assert!(ua.contains("cl=1044616450)"));
+    }
+
+    #[test]
+    #[ignore = "requires local Antigravity installation"]
+    fn detects_local_fingerprint() {
+        let fp = detect_dynamic_fingerprint();
+        println!(
+            "detected local fingerprint: version={} cl={} source={} ua={}",
+            fp.version, fp.cl, fp.source, fp.user_agent
+        );
+        assert_eq!(fp.source, FingerprintSource::Local);
+        assert!(
+            fp.version.starts_with("2."),
+            "unexpected hub version: {}",
+            fp.version
+        );
+        assert!(!fp.cl.is_empty());
+        assert!(fp.user_agent.contains(&fp.version));
+        assert!(fp.user_agent.contains(&fp.cl));
+    }
 }

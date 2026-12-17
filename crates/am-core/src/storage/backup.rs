@@ -170,7 +170,7 @@ impl BackupManager {
                         oauth_client_key: None,
                         is_gcp_tos: None,
                     },
-                    device_profile: Some(crate::device::generate_device_profile()),
+                    device_profile: None,
                     quota: None,
                     tags: Vec::new(),
                     disabled: false,
