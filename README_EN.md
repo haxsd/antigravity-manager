@@ -4,7 +4,7 @@
 
 <h1>Antigravity Manager</h1>
 
-A multi-account switcher & built-in remote MCP bridge for the **Antigravity desktop client**
+A multi-account switcher, remote MCP bridge & custom executor model tool for the **Antigravity desktop client**
 
 <p>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-1e293b?style=flat-square" />
@@ -122,7 +122,7 @@ Checks and tests:
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
-cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-usage
+cargo test --release -p am-core -p am-bridge -p am-executor -p am-cli -p am-proxy -p am-local-usage
 ```
 
 </details>
@@ -134,6 +134,7 @@ cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-u
 |---|---|
 | `crates/am-core` | account storage, OAuth, quota, switch engine, config, local usage aggregation |
 | `crates/am-bridge` | remote MCP bridge: axum HTTP server, OAuth 2.1 endpoints, MCP JSON-RPC, profile gates, sandbox, checkpoints & audit, Tailscale Funnel detection |
+| `crates/am-executor` | high-security Executor-Only BYOM loopback gateway: three-protocol adapter, `/models` discovery, in-memory `ReplayCache`, and five isolation boundaries |
 | `crates/am-cli` | `am` CLI (bundled as a Tauri sidecar) |
 | `crates/am-gui` | Tauri v2 shell (`src-tauri/`) + React 18 frontend (`ui/`) |
 | `crates/am-proxy` | no-TUN transparent proxy & update-proof launcher (CLI `am proxy` only) |

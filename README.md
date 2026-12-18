@@ -4,7 +4,7 @@
 
 <h1>Antigravity Manager</h1>
 
-专为 **Antigravity 桌面客户端**打造的多账号调度器与远程 MCP 桥接工具
+专为 **Antigravity 桌面客户端**打造的多账号调度器、远程 MCP 桥接与自定义执行模型工具
 
 <p>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-1e293b?style=flat-square" />
@@ -122,7 +122,7 @@ npx @tauri-apps/cli@2 build --bundles nsis
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
-cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-usage
+cargo test --release -p am-core -p am-bridge -p am-executor -p am-cli -p am-proxy -p am-local-usage
 ```
 
 </details>
@@ -134,6 +134,7 @@ cargo test --release -p am-core -p am-bridge -p am-cli -p am-proxy -p am-local-u
 |---|---|
 | `crates/am-core` | 账号存储、OAuth、配额、切换引擎、配置、本地用量聚合 |
 | `crates/am-bridge` | 远程 MCP 桥接：axum HTTP 服务、OAuth 2.1 授权端、MCP JSON-RPC、三档权限门、目录沙箱、快照与审计、Tailscale Funnel 探测 |
+| `crates/am-executor` | 高安全自定义执行模型（Executor-Only BYOM）本地回环网关：三协议适配、`/models` 发现、内存 `ReplayCache` 与 5 道隔离边界 |
 | `crates/am-cli` | `am` 管理命令行（作为 sidecar 随包发布） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/`）+ React 18 前端（`ui/`） |
 | `crates/am-proxy` | No-TUN 透明代理与防更新启动器（仅 `am proxy` 命令行使用） |
