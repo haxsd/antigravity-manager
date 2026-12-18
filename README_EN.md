@@ -35,6 +35,12 @@ A multi-account switcher & built-in remote MCP bridge for the **Antigravity desk
 - **Three Profiles & Style-Preserving Word Edits**: Read-only (8 tools) / Standard read-write (13 tools, recommended) / Full dev (14 tools), with multi-file text patches (full pre-check + automatic rollback on write failure) and style-preserving in-place `.docx` edits for body/table text (preserves styles, headers/footers, and images; excludes comments/track-changes/complex fields, with full original-file checkpoints for one-click restore).
 - **Snapshot & One-Click Rollback**: Every write is snapshotted first with coloured diffs, one-click restore, and instant client revocation.
 
+### Custom Executor Model (Executor-Only BYOM)
+
+- **Executor Slot Only**: injects a single BYOM model exclusively into Antigravity's Settings → Executor Model slot (disabled by default), leaving the main chat picker and Orchestrator slot untouched.
+- **Three Protocols & Model Discovery**: supports OpenAI Chat Completions (including DeepSeek `reasoning_content`), OpenAI Responses, and Anthropic Messages, with one-click `/models` discovery and configurable context/max-output limits.
+- **Five Security Isolation Boundaries**: standard placeholder `thoughtSignature` + in-memory LRU `ReplayCache`, local telemetry swallowing, `setUserSettings` and synthetic signature scrubbing, child-process-only env injection, and automatic residue cleanup on disable or exit.
+
 ## Download & Install
 
 1. Open [Releases](https://github.com/haxsd/antigravity-manager/releases/latest) and download a Windows x64 installer:

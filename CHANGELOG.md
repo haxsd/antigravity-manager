@@ -5,6 +5,28 @@
 
 ---
 
+## v1.5.0 (2026-12-18)
+
+### 中文
+
+**高安全自定义执行模型（Executor-Only BYOM）与规划器交接加固**
+
+- **高安全自定义执行模型（Executor-Only BYOM）**：新增独立 `am-executor` 本地回环网关（默认关闭、仅绑定 `127.0.0.1`），支持将自有模型（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages 三协议及 `/models` 自动发现）仅注入 Antigravity 设置页「Executor Model」，不污染主对话模型列表与 Orchestrator 编排器槽位。
+- **5 道安全隔离边界**：零私有签名（`thoughtSignature` 仅下发标准占位符，思维链与加密签名存于进程内存 LRU `ReplayCache`）、本地静默吞掉 REST/gRPC 遥测上报、剥离 `setUserSettings` 与生成请求中的自定义模型标识/合成签名、仅通过子进程环境变量注入不改系统全局变量，关闭开关或退出时自动清理 `~/.gemini/config/config.json` 残留。
+- **规划器交接与协议加固**：完整保留 Gemini Planner 的 `thought` 思考链用于 DeepSeek `reasoning_content` 多轮工具调用交接；自动适配 `deepseek-flash` 的 `reasoning_effort`、思考模式 `tool_choice` 降级、MCP 空属性 JSON Schema / `call_id` / 多模态图片归一化与 gzip 请求解压；上游 4xx 错误精确直出并脱敏（不再伪装成 502 触发 9 次重试）。
+- **设置页可视化配置与诊断**：设置页新增自定义执行模型折叠卡片，支持一键拉取上游 `/models` 列表、自定义上下文窗口（含 `128K / 200K / 600K / 1M` 快捷项）与最大输出、思考深度/传图开关、连接测试、「保存并重启 Antigravity」、实时接入计数与最近报错展示，同步补齐中/英/日/俄 4 语言包。
+
+### English
+
+**High-Security Custom Executor Model (Executor-Only BYOM) and Planner Handoff Hardening**
+
+- **High-Security Custom Executor Model (Executor-Only BYOM)**: added the standalone `am-executor` loopback gateway (disabled by default, bound to `127.0.0.1` only) supporting OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages protocols plus `/models` discovery, injecting the custom model exclusively into Antigravity's Settings → Executor Model slot without polluting the main chat picker or Orchestrator slot.
+- **Five Security Isolation Boundaries**: zero private signatures (outbound `thoughtSignature` always uses the standard placeholder while reasoning chains and encrypted signatures stay in an in-memory LRU `ReplayCache`), local swallowing of REST/gRPC telemetry, stripping custom model markers and synthetic signatures from `setUserSettings` and generation requests, child-process-only environment injection, and automatic cleanup of `~/.gemini/config/config.json` residue on disable or exit.
+- **Planner Handoff & Protocol Hardening**: preserves Gemini Planner `thought` blocks for DeepSeek `reasoning_content` multi-turn tool handoffs; adapts `deepseek-flash` `reasoning_effort`, downgrades forced `tool_choice` under thinking mode, normalizes MCP empty-property JSON Schemas / `call_id` / inline image MIME & base64, decompresses gzip request bodies, and surfaces sanitized 4xx upstream errors directly instead of masking them as 502 retry loops.
+- **Settings Card & Diagnostics**: added the collapsible custom executor card in Settings with one-click `/models` discovery, configurable context window (with `128K / 200K / 600K / 1M` presets) and max output tokens, thinking depth/vision toggles, connection probe, save & restart Antigravity, live fetch/request counters, and last-error display, alongside zh/en/ja/ru locale updates.
+
+---
+
 ## v1.4.0 (2026-12-17)
 
 ### 中文

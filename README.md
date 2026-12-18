@@ -35,6 +35,12 @@
 - **三档权限与保样式改 Word**：只读审计（8 工具）/ 标准读写（13 工具，推荐）/ 全能开发（14 工具），支持纯文本多文件全量预检 + 写盘失败自动回滚，以及 `.docx` 保样式原地修改正文与表格文字（保留原排版、样式、页眉页脚与图片；不覆盖批注/修订/复杂域代码，改前留存整份原文件快照可完整还原）。
 - **写前快照与一键回滚**：每次修改自动留存快照，支持彩色 Diff 对比与一键还原，随时可吊销授权。
 
+### 自定义执行模型（仅 Executor）
+
+- **只接执行器槽位**：仅向 Antigravity 设置页「Executor Model」注入一条自有模型（默认关闭），主对话选择器与 Orchestrator 编排器槽位零污染。
+- **三协议与模型发现**：支持 OpenAI Chat Completions（含 DeepSeek 思考链 `reasoning_content`）、OpenAI Responses 与 Anthropic Messages，支持一键拉取上游 `/models` 列表与自定义上下文/输出上限。
+- **5 道安全隔离边界**：标准占位 `thoughtSignature` + 进程内存 `ReplayCache`、静默吞掉遥测、清洗 `setUserSettings` 与合成签名、子进程环境变量注入（不改系统环境）、关闭或退出自动清理残留配置。
+
 ## 下载与安装
 
 1. 打开 [Releases](https://github.com/haxsd/antigravity-manager/releases/latest)，下载 Windows x64 安装包：

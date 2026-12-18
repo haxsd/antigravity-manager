@@ -1,6 +1,6 @@
 [package]
 name = "am-executor"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Minimal high-safety Executor-Only BYOM gateway (OpenAI Chat/Responses + Anthropic Messages) for Antigravity Manager"
 
