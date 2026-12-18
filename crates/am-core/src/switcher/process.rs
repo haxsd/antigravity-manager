@@ -1,13 +1,20 @@
 use super::{is_antigravity_ide_str, SwitchEngine};
 use anyhow::Result;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+pub const EXECUTOR_GEMINI_API_KEY_PLACEHOLDER: &str = "am-local";
 
 const ACTIVE_HOSTS_CACHE_TTL: Duration = Duration::from_secs(2);
 static ACTIVE_HOSTS_CACHE: OnceLock<Mutex<Option<(Instant, crate::types::ActiveHostStatus)>>> =
     OnceLock::new();
+static EXECUTOR_GATEWAY_ENDPOINT: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn executor_gateway_slot() -> &'static RwLock<Option<String>> {
+    EXECUTOR_GATEWAY_ENDPOINT.get_or_init(|| RwLock::new(None))
+}
 
 impl SwitchEngine {
     /// 精简跨平台进程刷新：仅按需读取 cmd/exe（及可选 memory），避免拉取全量 env/cwd/disk 元数据，
@@ -27,6 +34,61 @@ impl SwitchEngine {
         if let Some(lock) = ACTIVE_HOSTS_CACHE.get() {
             if let Ok(mut guard) = lock.lock() {
                 *guard = None;
+            }
+        }
+    }
+
+    /// 设置或清空当前进程内运行的自定义执行模型网关地址（仅由 ExecutorManager 在监听/停服时调用）
+    pub fn set_executor_gateway_endpoint(endpoint: Option<String>) {
+        let normalized = endpoint
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty());
+        if let Ok(mut guard) = executor_gateway_slot().write() {
+            *guard = normalized;
+        }
+    }
+
+    /// 读取当前进程内激活的自定义执行模型网关地址
+    pub fn get_executor_gateway_endpoint() -> Option<String> {
+        executor_gateway_slot()
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// 为即将拉起的 Antigravity 子进程按开关注入或剥离网关环境变量（不写任何全局系统环境变量）
+    pub(crate) fn apply_executor_env(cmd: &mut std::process::Command, endpoint: Option<&str>) {
+        let existing_key = std::env::var_os("GEMINI_API_KEY")
+            .and_then(|value| value.into_string().ok())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        Self::apply_executor_env_with_key(cmd, endpoint, existing_key.as_deref());
+    }
+
+    pub(crate) fn apply_executor_env_with_key(
+        cmd: &mut std::process::Command,
+        endpoint: Option<&str>,
+        existing_gemini_api_key: Option<&str>,
+    ) {
+        if let Some(ep) = endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.env("CLOUD_CODE_URL", ep)
+                .env("GOOGLE_GEMINI_BASE_URL", ep)
+                .env("AICODE_ENDPOINT_URL", ep);
+            let has_user_key = existing_gemini_api_key
+                .map(str::trim)
+                .is_some_and(|key| !key.is_empty());
+            if !has_user_key {
+                cmd.env("GEMINI_API_KEY", EXECUTOR_GEMINI_API_KEY_PLACEHOLDER);
+            }
+        } else {
+            cmd.env_remove("CLOUD_CODE_URL")
+                .env_remove("GOOGLE_GEMINI_BASE_URL")
+                .env_remove("AICODE_ENDPOINT_URL");
+            if existing_gemini_api_key
+                .map(str::trim)
+                .is_some_and(|key| key == EXECUTOR_GEMINI_API_KEY_PLACEHOLDER)
+            {
+                cmd.env_remove("GEMINI_API_KEY");
             }
         }
     }
@@ -668,6 +730,7 @@ impl SwitchEngine {
             let target = am_proxy::TargetApp::AntigravityApp;
             am_proxy::resolve_target_binary(target)?
         };
+        let endpoint = Self::get_executor_gateway_endpoint();
         Ok(move || {
             #[cfg(windows)]
             {
@@ -675,35 +738,79 @@ impl SwitchEngine {
                 const DETACHED_PROCESS: u32 = 0x0000_0008;
                 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-                std::process::Command::new(executable)
-                    .env_remove("ELECTRON_RUN_AS_NODE")
+                let mut cmd = std::process::Command::new(executable);
+                cmd.env_remove("ELECTRON_RUN_AS_NODE")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-                    .spawn()?;
+                    .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                Self::apply_executor_env(&mut cmd, endpoint.as_deref());
+                cmd.spawn()?;
             }
             #[cfg(not(windows))]
-            Self::activate_application(app_name);
+            Self::activate_application(app_name, endpoint.as_deref());
             Ok(())
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn find_macos_app_executable(app_name: &str) -> Option<PathBuf> {
+        let bundle_name = if app_name.contains("IDE") {
+            "Antigravity IDE.app"
+        } else {
+            "Antigravity.app"
+        };
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = dirs::home_dir() {
+            roots.insert(0, home.join("Applications"));
+        }
+        for root in roots {
+            for exe in ["Antigravity", "Electron"] {
+                let candidate = root.join(bundle_name).join("Contents/MacOS").join(exe);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
     #[cfg(not(windows))]
-    fn activate_application(app_name: &str) {
+    fn activate_application(app_name: &str, endpoint: Option<&str>) {
         #[cfg(target_os = "macos")]
         {
             let is_ide = app_name.contains("IDE");
-            let target_bundle = if is_ide {
-                "Antigravity IDE.app"
+            let launched_direct = if endpoint.is_some() {
+                if let Some(exe) = Self::find_macos_app_executable(app_name) {
+                    let mut direct = std::process::Command::new(exe);
+                    direct
+                        .env_remove("ELECTRON_RUN_AS_NODE")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    Self::apply_executor_env(&mut direct, endpoint);
+                    crate::runtime::spawn_and_reap(direct);
+                    true
+                } else {
+                    false
+                }
             } else {
-                "Antigravity.app"
+                false
             };
 
-            let mut cmd = std::process::Command::new("open");
-            cmd.env_remove("ELECTRON_RUN_AS_NODE");
-            cmd.arg("-a").arg(target_bundle);
-            crate::runtime::spawn_and_reap(cmd);
+            if !launched_direct {
+                let target_bundle = if is_ide {
+                    "Antigravity IDE.app"
+                } else {
+                    "Antigravity.app"
+                };
+
+                let mut cmd = std::process::Command::new("open");
+                cmd.env_remove("ELECTRON_RUN_AS_NODE");
+                Self::apply_executor_env(&mut cmd, endpoint);
+                cmd.arg("-a").arg(target_bundle);
+                crate::runtime::spawn_and_reap(cmd);
+            }
 
             let target_app = if is_ide {
                 "Antigravity IDE"
@@ -720,12 +827,14 @@ impl SwitchEngine {
         {
             // 使用位置参数 `$1` 安全后台脱钩，1ms 内同步回收 `sh`，由 init 接管长期运行的 GUI 进程（零僵尸、零线程滞留）
             let bin = app_name.to_lowercase();
-            let _ = std::process::Command::new("sh")
-                .args(["-c", "\"$1\" >/dev/null 2>&1 &", "--", &bin])
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", "\"$1\" >/dev/null 2>&1 &", "--", &bin])
+                .env_remove("ELECTRON_RUN_AS_NODE")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+                .stderr(std::process::Stdio::null());
+            Self::apply_executor_env(&mut cmd, endpoint);
+            let _ = cmd.status();
         }
     }
 
@@ -788,5 +897,80 @@ impl SwitchEngine {
             *guard = Some((Instant::now(), status.clone()));
         }
         status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::OsStr;
+
+    fn collect_envs(cmd: &std::process::Command) -> HashMap<String, Option<String>> {
+        cmd.get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apply_executor_env_injects_and_removes_cleanly() {
+        let mut enabled_cmd = std::process::Command::new("antigravity");
+        SwitchEngine::apply_executor_env_with_key(
+            &mut enabled_cmd,
+            Some("http://127.0.0.1:43126"),
+            None,
+        );
+        let envs = collect_envs(&enabled_cmd);
+        assert_eq!(
+            envs.get("CLOUD_CODE_URL").and_then(|v| v.as_deref()),
+            Some("http://127.0.0.1:43126")
+        );
+        assert_eq!(
+            envs.get("GOOGLE_GEMINI_BASE_URL")
+                .and_then(|v| v.as_deref()),
+            Some("http://127.0.0.1:43126")
+        );
+        assert_eq!(
+            envs.get("AICODE_ENDPOINT_URL").and_then(|v| v.as_deref()),
+            Some("http://127.0.0.1:43126")
+        );
+        assert_eq!(
+            envs.get("GEMINI_API_KEY").and_then(|v| v.as_deref()),
+            Some(EXECUTOR_GEMINI_API_KEY_PLACEHOLDER)
+        );
+
+        let mut user_key_cmd = std::process::Command::new("antigravity");
+        SwitchEngine::apply_executor_env_with_key(
+            &mut user_key_cmd,
+            Some("http://127.0.0.1:43126"),
+            Some("user-real-gemini-key"),
+        );
+        assert!(!collect_envs(&user_key_cmd).contains_key("GEMINI_API_KEY"));
+
+        let mut disabled_cmd = std::process::Command::new("antigravity");
+        SwitchEngine::apply_executor_env_with_key(
+            &mut disabled_cmd,
+            None,
+            Some(EXECUTOR_GEMINI_API_KEY_PLACEHOLDER),
+        );
+        let removed = collect_envs(&disabled_cmd);
+        assert_eq!(removed.get("CLOUD_CODE_URL"), Some(&None));
+        assert_eq!(removed.get("GOOGLE_GEMINI_BASE_URL"), Some(&None));
+        assert_eq!(removed.get("AICODE_ENDPOINT_URL"), Some(&None));
+        assert_eq!(removed.get("GEMINI_API_KEY"), Some(&None));
+
+        let mut preserve_user_key_off = std::process::Command::new("antigravity");
+        SwitchEngine::apply_executor_env_with_key(
+            &mut preserve_user_key_off,
+            None,
+            Some("user-real-gemini-key"),
+        );
+        assert!(!collect_envs(&preserve_user_key_off).contains_key("GEMINI_API_KEY"));
+        let _ = OsStr::new("");
     }
 }

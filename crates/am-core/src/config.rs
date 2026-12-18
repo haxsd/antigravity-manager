@@ -301,6 +301,76 @@ impl UiStateConfig {
     }
 }
 
+fn default_executor_port() -> u16 {
+    43126
+}
+
+fn default_executor_protocol() -> String {
+    "openai-chat".to_string()
+}
+
+fn default_executor_context_window() -> u64 {
+    128_000
+}
+
+fn default_executor_max_output_tokens() -> u64 {
+    16_384
+}
+
+/// 自定义执行模型（Executor-Only BYOM）配置
+///
+/// 默认全部关闭（`enabled: false`），仅在用户显式启用时监听本地回环端口，
+/// 并在通过管理器拉起或切换 Antigravity 桌面客户端时注入子进程环境变量，
+/// 仅向设置页的「Executor Model」暴露自定义模型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutorConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_executor_port")]
+    pub port: u16,
+    /// 支持: "openai-chat" | "openai-responses" | "anthropic"
+    #[serde(default = "default_executor_protocol")]
+    pub protocol: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default = "default_executor_context_window")]
+    pub context_window: u64,
+    #[serde(default = "default_executor_max_output_tokens")]
+    pub max_output_tokens: u64,
+    #[serde(default)]
+    pub supports_thinking: bool,
+    /// "" | "low" | "medium" | "high" | "max"
+    #[serde(default)]
+    pub reasoning_effort: String,
+    #[serde(default)]
+    pub supports_images: bool,
+}
+
+impl Default for ExecutorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_executor_port(),
+            protocol: default_executor_protocol(),
+            base_url: String::new(),
+            api_key: String::new(),
+            model_id: String::new(),
+            display_name: String::new(),
+            context_window: default_executor_context_window(),
+            max_output_tokens: default_executor_max_output_tokens(),
+            supports_thinking: false,
+            reasoning_effort: String::new(),
+            supports_images: false,
+        }
+    }
+}
+
 /// 全局管理配置结构体 (~/.antigravity_tools/config.json)
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
@@ -316,6 +386,8 @@ pub struct AppConfig {
     pub ui_state: UiStateConfig,
     #[serde(default)]
     pub bridge: BridgeConfig,
+    #[serde(default)]
+    pub executor: ExecutorConfig,
     #[serde(default)]
     pub update: UpdateConfig,
     /// 保留旧版 / 其他工具写入的未知顶层字段，避免保存设置时静默丢失
@@ -429,5 +501,29 @@ mod tests {
         let raw = serde_json::to_string(&cfg).unwrap();
         let restored: AppConfig = serde_json::from_str(&raw).unwrap();
         assert_eq!(restored.ui_state.ui_zoom, Some(120));
+    }
+
+    #[test]
+    fn executor_config_defaults_and_roundtrips_with_legacy_json() {
+        let legacy_json = r#"{"quota_polling":{"enabled":false},"unknown_legacy_field":123}"#;
+        let parsed: AppConfig =
+            serde_json::from_str(legacy_json).expect("legacy config should parse");
+        assert!(!parsed.executor.enabled);
+        assert_eq!(parsed.executor.port, 43126);
+        assert_eq!(parsed.executor.protocol, "openai-chat");
+        assert_eq!(parsed.executor.context_window, 128_000);
+        assert_eq!(parsed.executor.max_output_tokens, 16_384);
+
+        let mut cfg = AppConfig::default();
+        cfg.executor.enabled = true;
+        cfg.executor.port = 43128;
+        cfg.executor.protocol = "anthropic".to_string();
+        cfg.executor.base_url = "https://api.example.com".to_string();
+        cfg.executor.model_id = "deepseek-reasoner".to_string();
+        cfg.executor.supports_thinking = true;
+        cfg.executor.reasoning_effort = "high".to_string();
+        let serialized = serde_json::to_string(&cfg).unwrap();
+        let roundtrip: AppConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.executor, cfg.executor);
     }
 }

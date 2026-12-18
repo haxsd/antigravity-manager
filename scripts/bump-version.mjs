@@ -30,6 +30,7 @@ const CARGO_TOMLS = [
   'crates/am-core/Cargo.toml',
   'crates/am-cli/Cargo.toml',
   'crates/am-bridge/Cargo.toml',
+  'crates/am-executor/Cargo.toml',
   'crates/am-gui/src-tauri/Cargo.toml',
 ];
 const BREW_CASK = path.join(ROOT_DIR, 'Casks/antigravity-manager.rb');

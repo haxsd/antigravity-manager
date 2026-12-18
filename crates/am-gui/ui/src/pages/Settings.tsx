@@ -21,6 +21,7 @@ import { api, APP_VERSION_FALLBACK, AppConfig, isTauri, SystemInfo, UpdateSnapsh
 import { tUi } from '../i18n/ui';
 import { ReleaseNotesView } from '../components/ReleaseNotesView';
 import { TaskLogGuardCard } from '../components/TaskLogGuardCard';
+import { ExecutorModelCard } from '../components/ExecutorModelCard';
 import { ZOOM_LEVELS, DEFAULT_ZOOM, getStoredZoom, applyZoom, snapToClosestZoom } from '../utils/zoom';
 import { saveUiZoom } from '../utils/uiState';
 import { useHideClaudeQuota } from '../utils/quota';
@@ -198,6 +199,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
           skipped_version: existing?.update?.skipped_version ?? null,
         },
         bridge: existing?.bridge,
+        executor: existing?.executor,
       };
 
       try {
@@ -1034,6 +1036,9 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 )}
               </div>
             </div>
+
+            {/* 自定义执行模型（Executor-Only BYOM） */}
+            <ExecutorModelCard lang={lang} showToast={showToast} />
 
             {/* 宿主配置存储路径 (不轮询扫描状态，仅展示路径并支持自定义修改) */}
             <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">

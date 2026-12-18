@@ -1,4 +1,5 @@
 mod bridge_cmds;
+mod executor_cmds;
 mod oauth_flow;
 mod single_instance;
 mod tray;
@@ -363,8 +364,9 @@ fn save_app_config(
     config: AppConfig,
 ) -> Result<(), String> {
     let saved = AppConfig::update(|existing| {
-        // 桥接页签由独立命令管理，不随通用设置表单提交而被清空
+        // 桥接页签与执行模型网关由独立命令管理，不随通用设置表单提交而被清空
         let preserved_bridge = existing.bridge.clone();
+        let preserved_executor = existing.executor.clone();
         let preserved_extra = existing.extra.clone();
         let preserved_ui = if config.ui_state.is_empty() && !existing.ui_state.is_empty() {
             existing.ui_state.clone()
@@ -384,6 +386,7 @@ fn save_app_config(
 
         *existing = config;
         existing.bridge = preserved_bridge;
+        existing.executor = preserved_executor;
         existing.extra = preserved_extra;
         existing.ui_state = preserved_ui;
         existing.update.last_check_time = preserved_last_check;
@@ -738,12 +741,15 @@ pub fn run() {
     let daemon_cell = std::sync::Mutex::new(Some(daemon));
     let bridge = am_bridge::BridgeManager::new().expect("failed to initialize BridgeManager");
     let bridge_for_setup = bridge.clone();
+    let executor = am_executor::ExecutorManager::new();
+    let executor_for_setup = executor.clone();
 
     let app = tauri::Builder::default()
         .manage(manager)
         .manage(DaemonWakeup(daemon_wakeup))
         .manage(UpdateController::new())
         .manage(bridge)
+        .manage(executor)
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -786,6 +792,18 @@ pub fn run() {
                         Err(err) => eprintln!("[Bridge] Auto-start failed: {err}"),
                     }
                 });
+            }
+            // 执行模型网关：默认关闭、零端口占用；仅在配置显式启用时异步拉起，否则主动清残留
+            let exec_cfg = AppConfig::load().executor;
+            if exec_cfg.enabled {
+                let exec_mgr = executor_for_setup.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = exec_mgr.apply_config(exec_cfg).await {
+                        eprintln!("[Executor] Auto-start failed: {err}");
+                    }
+                });
+            } else if let Err(err) = am_executor::cleanup_custom_executor_settings() {
+                eprintln!("[Executor] Startup residual cleanup skipped: {err}");
             }
             updater::spawn_auto_check_scheduler(app.handle().clone());
             if let Some(daemon) = daemon_cell.lock().ok().and_then(|mut g| g.take()) {
@@ -863,6 +881,12 @@ pub fn run() {
             bridge_cmds::bridge_list_checkpoints,
             bridge_cmds::bridge_get_checkpoint_diff,
             bridge_cmds::bridge_restore_checkpoint,
+            executor_cmds::executor_get_config,
+            executor_cmds::executor_get_status,
+            executor_cmds::executor_update_config,
+            executor_cmds::executor_test_connection,
+            executor_cmds::executor_cleanup_residual,
+            executor_cmds::executor_fetch_models,
             scan_task_logs,
             clean_stale_task_logs,
             set_task_log_guard_rule,
@@ -892,6 +916,9 @@ pub fn run() {
             // 无论从托盘、关闭按钮还是热更新退出，都同步停服释放端口
             app_handle
                 .state::<am_bridge::BridgeManager>()
+                .stop_blocking();
+            app_handle
+                .state::<am_executor::ExecutorManager>()
                 .stop_blocking();
         }
         #[cfg(target_os = "macos")]

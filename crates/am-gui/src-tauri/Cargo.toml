@@ -24,6 +24,7 @@ serde_json = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 am-core = { path = "../../am-core" }
 am-bridge = { path = "../../am-bridge" }
+am-executor = { path = "../../am-executor" }
 open = "5.3"
 url = "2.5"
 uuid = { version = "1.10", features = ["v4"] }

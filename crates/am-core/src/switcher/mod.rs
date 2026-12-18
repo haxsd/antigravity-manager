@@ -1,9 +1,17 @@
+pub mod cleanup;
 pub mod coordinator;
 pub mod disclaimer;
 mod ide_db;
 mod keyring;
 mod process;
 pub mod protobuf;
+
+pub use cleanup::{
+    antigravity_user_config_path, cleanup_custom_executor_settings,
+    cleanup_custom_executor_settings_at, has_residual_executor_config,
+    has_residual_executor_config_at, is_custom_model_marker,
+};
+pub use process::EXECUTOR_GEMINI_API_KEY_PLACEHOLDER;
 
 use anyhow::Result;
 use std::time::Duration;
@@ -64,6 +72,9 @@ impl SwitchEngine {
         let _ = Self::apply_host_credentials(host, account, false);
         Self::ensure_file_credentials_flushed(account);
         Self::clean_stale_session_caches();
+        if Self::get_executor_gateway_endpoint().is_none() {
+            let _ = cleanup::cleanup_custom_executor_settings();
+        }
         launch()
     }
 
@@ -142,11 +153,35 @@ impl SwitchEngine {
             // 完整重启路径
             return Self::restart_host("Antigravity", account, Self::kill_classic_app, launch);
         } else {
-            // 未运行，冷启动
+            // 未运行，冷启动前确保关闭执行器开关时不带入残留自定义槽位
+            if Self::get_executor_gateway_endpoint().is_none() {
+                let _ = cleanup::cleanup_custom_executor_settings();
+            }
             launch()?;
         }
 
         Ok(())
+    }
+
+    /// 按当前运行时环境变量状态（开启或关闭执行模型网关）重拉起 Antigravity 桌面端
+    pub fn relaunch_classic_app() -> Result<()> {
+        let launch = Self::application_launcher("Antigravity")?;
+        if Self::is_classic_running() {
+            Self::kill_classic_app();
+            if Self::wait_for_classic_app_exit(5) {
+                std::thread::sleep(Duration::from_millis(200));
+            } else {
+                tracing::warn!(
+                    "[Classic] Timed out waiting for Antigravity processes to exit during relaunch; proceeding."
+                );
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        Self::clean_stale_session_caches();
+        if Self::get_executor_gateway_endpoint().is_none() {
+            let _ = cleanup::cleanup_custom_executor_settings();
+        }
+        launch()
     }
 
     // =========================================================================

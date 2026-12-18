@@ -148,6 +148,61 @@ export interface AppConfig {
   ui_state?: UiStateConfig;
   update?: UpdateConfig;
   bridge?: BridgeConfig;
+  executor?: ExecutorConfig;
+}
+
+export type ExecutorProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
+
+export interface ExecutorConfig {
+  enabled: boolean;
+  port: number;
+  protocol: ExecutorProtocol | string;
+  base_url: string;
+  api_key: string;
+  model_id: string;
+  display_name: string;
+  context_window: number;
+  max_output_tokens: number;
+  supports_thinking: boolean;
+  reasoning_effort: string;
+  supports_images: boolean;
+}
+
+export interface ExecutorStatus {
+  running: boolean;
+  port: number;
+  endpoint?: string | null;
+  catalog_model_key?: string | null;
+  display_name?: string | null;
+  last_error?: string | null;
+  has_residual_config: boolean;
+  catalog_fetches?: number;
+  experiments_fetches?: number;
+  last_catalog_fetch_at?: number | null;
+  executor_requests?: number;
+}
+
+export interface ExecutorTestResult {
+  ok: boolean;
+  latency_ms: number;
+  status_code?: number | null;
+  message: string;
+}
+
+export interface DiscoveredExecutorModel {
+  id: string;
+  display_name: string;
+  context_window?: number | null;
+  max_output_tokens?: number | null;
+  supports_thinking?: boolean | null;
+  supports_images?: boolean | null;
+}
+
+export interface ExecutorFetchModelsResult {
+  ok: boolean;
+  endpoint: string;
+  models: DiscoveredExecutorModel[];
+  message: string;
 }
 
 export type BridgeSecurityProfile = 'readonly' | 'standard' | 'power';
@@ -1048,6 +1103,114 @@ export const api = {
     return invokeTauri<void>('open_task_log_dir', { dirPath });
   },
 
+  // ---------------- 27. 自定义执行模型 (Executor-Only BYOM) ----------------
+
+  async executorGetConfig(): Promise<ExecutorConfig> {
+    if (!isTauri()) return MOCK_EXECUTOR_CONFIG;
+    return invokeTauri<ExecutorConfig>('executor_get_config');
+  },
+
+  async executorGetStatus(): Promise<ExecutorStatus> {
+    if (!isTauri()) return MOCK_EXECUTOR_STATUS;
+    return invokeTauri<ExecutorStatus>('executor_get_status');
+  },
+
+  async executorUpdateConfig(
+    config: ExecutorConfig,
+    restartApp = false
+  ): Promise<ExecutorStatus> {
+    if (!isTauri()) {
+      MOCK_EXECUTOR_CONFIG = config;
+      MOCK_EXECUTOR_STATUS = {
+        running: config.enabled,
+        port: config.port,
+        endpoint: config.enabled ? `http://127.0.0.1:${config.port}` : null,
+        catalog_model_key: config.enabled && config.model_id ? `am-exec/${config.model_id}` : null,
+        display_name: config.display_name || config.model_id || null,
+        last_error: null,
+        has_residual_config: false,
+        catalog_fetches: 0,
+        last_catalog_fetch_at: null,
+        executor_requests: 0,
+      };
+      return MOCK_EXECUTOR_STATUS;
+    }
+    return invokeTauri<ExecutorStatus>('executor_update_config', { config, restartApp });
+  },
+
+  async executorTestConnection(config: ExecutorConfig): Promise<ExecutorTestResult> {
+    if (!isTauri()) {
+      return { ok: true, latency_ms: 42, status_code: 200, message: 'Mock connected' };
+    }
+    return invokeTauri<ExecutorTestResult>('executor_test_connection', { config });
+  },
+
+  async executorFetchModels(config: ExecutorConfig): Promise<ExecutorFetchModelsResult> {
+    if (!isTauri()) {
+      return {
+        ok: true,
+        endpoint: `${config.base_url || 'https://api.deepseek.com'}/v1/models`,
+        models: [
+          {
+            id: 'deepseek-chat',
+            display_name: 'DeepSeek Chat',
+            context_window: 128000,
+            max_output_tokens: 8192,
+            supports_thinking: false,
+            supports_images: false,
+          },
+          {
+            id: 'deepseek-reasoner',
+            display_name: 'DeepSeek Reasoner',
+            context_window: 128000,
+            max_output_tokens: 32768,
+            supports_thinking: true,
+            supports_images: false,
+          },
+        ],
+        message: 'Fetched 2 model(s)',
+      };
+    }
+    return invokeTauri<ExecutorFetchModelsResult>('executor_fetch_models', { config });
+  },
+
+  async executorCleanupResidual(): Promise<ExecutorStatus> {
+    if (!isTauri()) {
+      MOCK_EXECUTOR_STATUS = { ...MOCK_EXECUTOR_STATUS, has_residual_config: false };
+      return MOCK_EXECUTOR_STATUS;
+    }
+    return invokeTauri<ExecutorStatus>('executor_cleanup_residual');
+  },
+
+};
+
+let MOCK_EXECUTOR_CONFIG: ExecutorConfig = {
+  enabled: false,
+  port: 43126,
+  protocol: 'openai-chat',
+  base_url: '',
+  api_key: '',
+  model_id: '',
+  display_name: '',
+  context_window: 128000,
+  max_output_tokens: 16384,
+  supports_thinking: false,
+  reasoning_effort: '',
+  supports_images: false,
+};
+
+let MOCK_EXECUTOR_STATUS: ExecutorStatus = {
+  running: false,
+  port: 43126,
+  endpoint: null,
+  catalog_model_key: null,
+  display_name: null,
+  last_error: null,
+  has_residual_config: false,
+  catalog_fetches: 0,
+  experiments_fetches: 0,
+  last_catalog_fetch_at: null,
+  executor_requests: 0,
 };
 
 // 浏览器开发态（非 Tauri）下的桥接占位数据

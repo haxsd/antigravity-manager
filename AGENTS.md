@@ -10,6 +10,7 @@
 |---|---|
 | `crates/am-core` | 账号存储、OAuth、配额、切换引擎、设备指纹、配置、本地用量聚合 |
 | `crates/am-bridge` | 远程 MCP 桥接：axum 服务 / OAuth 2.1 / MCP JSON-RPC / 三档权限门 / 目录沙箱 / 快照与审计 / Tailscale Funnel 探测 |
+| `crates/am-executor` | 极简高安全自定义执行模型（Executor-Only BYOM）：OpenAI Chat/Responses & Anthropic Messages 三协议转换、内存 `ReplayCache`、遥测/设置/假签名清洗 |
 | `crates/am-cli` | `am` 管理命令行（发布包随附同一二进制） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/src`）+ React 18 前端（`ui/`） |
 | `crates/am-proxy` | No-TUN 透明代理与防更新启动器（仅 `am proxy` CLI 使用，GUI 无入口） |
@@ -24,6 +25,7 @@
 - **单实例锁**：`crates/am-gui/src-tauri/src/single_instance.rs` 使用数据目录独占文件锁（`gui.instance.lock`）+ 系统分配回环激活端口（`gui.instance.endpoint`）+ 2s 交接门，不要改回单个固定端口（Windows 会把动态段划为保留端口）。
 - **桥接安全边界**：改 `am-bridge` 时不得放宽目录沙箱、敏感文件黑名单与权限档位；新增工具必须在 `security.rs` 登记档位，并在集成测试里覆盖拒绝路径。
 - **桥接默认关闭**：`BridgeConfig.enabled` 默认 `false`；服务只绑 `127.0.0.1`。
+- **执行模型边界**：`ExecutorConfig.enabled` 默认 `false`、只绑 `127.0.0.1`、只经子进程注入环境（不写全局系统环境变量）、只暴露 Executor Model，严禁往 `thoughtSignature` 写私有载荷或向 Google 外泄遥测/自定义槽位；关闭时自动清理 `~/.gemini/config/config.json` 残留。
 - **根因优先**：优先在通用层修，不写一次性特判；能覆盖一类问题就不要只覆盖一个样本。
 
 ## 构建与验证
