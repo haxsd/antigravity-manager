@@ -9,6 +9,14 @@ const KEYRING_LEGACY_ACCOUNT: &str = "antigravity";
 const KEYRING_UNIFIED_ACCOUNT: &str = "antigravity-unified";
 const UNIFIED_SESSION_FLAG_FILE: &str = "antigravity-unified-session";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringCredential {
+    pub refresh_token: Option<String>,
+    pub email: Option<String>,
+    pub auth_method: Option<String>,
+    pub unified: bool,
+}
+
 #[cfg(target_os = "windows")]
 mod win_cred {
     #![allow(clippy::upper_case_acronyms)]
@@ -771,8 +779,8 @@ impl SwitchEngine {
             .map(|s| s.to_string())
     }
 
-    /// 解析 Keyring / OAuth JSON 载荷中的 `(refresh_token, email)`
-    pub fn parse_credential_payload(raw: &str) -> Option<(Option<String>, Option<String>)> {
+    /// 解析 Keyring / OAuth JSON 载荷及其元数据 (`auth_method` / `unified`)
+    pub fn parse_credential_metadata(raw: &str) -> Option<KeyringCredential> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -786,7 +794,7 @@ impl SwitchEngine {
         };
 
         let val: serde_json::Value = serde_json::from_str(&json_str).ok()?;
-        let rt = val
+        let refresh_token = val
             .get("token")
             .and_then(|t| t.get("refresh_token"))
             .and_then(|v| v.as_str())
@@ -811,20 +819,38 @@ impl SwitchEngine {
                     .and_then(Self::extract_email_from_jwt)
             });
 
-        if rt.is_none() && email.is_none() {
+        let auth_method = val
+            .get("auth_method")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let unified = val
+            .get("unified")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if refresh_token.is_none() && email.is_none() {
             return None;
         }
-        Some((rt, email))
+        Some(KeyringCredential {
+            refresh_token,
+            email,
+            auth_method,
+            unified,
+        })
+    }
+
+    /// 解析 Keyring / OAuth JSON 载荷中的 `(refresh_token, email)`
+    pub fn parse_credential_payload(raw: &str) -> Option<(Option<String>, Option<String>)> {
+        let cred = Self::parse_credential_metadata(raw)?;
+        Some((cred.refresh_token, cred.email))
     }
 
     /// 跨平台读取系统级钥匙串/凭据管理器中指定 `(service, account)` 的 `(refresh_token, email)`
     /// - macOS: Keychain (`security find-generic-password -s <service> -a <account> -w`)
     /// - Windows: Credential Manager (`CredReadW("<service>:<account>")`)
     /// - Linux: Secret Service (`secret-tool lookup service <service> username <account>`, 带 5s 超时保护)
-    pub fn read_keyring_entry(
-        service: &str,
-        account: &str,
-    ) -> Option<(Option<String>, Option<String>)> {
+    pub fn read_keyring_entry_metadata(service: &str, account: &str) -> Option<KeyringCredential> {
         #[cfg(target_os = "macos")]
         {
             let output = std::process::Command::new("security")
@@ -835,7 +861,7 @@ impl SwitchEngine {
                 return None;
             }
             let raw = String::from_utf8_lossy(&output.stdout);
-            return Self::parse_credential_payload(&raw);
+            return Self::parse_credential_metadata(&raw);
         }
 
         #[cfg(target_os = "windows")]
@@ -863,10 +889,10 @@ impl SwitchEngine {
                     );
                     let raw = String::from_utf8_lossy(slice).into_owned();
                     CredFree(cred_ptr as *mut std::ffi::c_void);
-                    return Self::parse_credential_payload(&raw);
+                    return Self::parse_credential_metadata(&raw);
                 }
             }
-            return None;
+            None
         }
 
         #[cfg(target_os = "linux")]
@@ -890,7 +916,7 @@ impl SwitchEngine {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(Ok(output)) if output.status.success() => {
                     let raw = String::from_utf8_lossy(&output.stdout);
-                    return Self::parse_credential_payload(&raw);
+                    return Self::parse_credential_metadata(&raw);
                 }
                 Ok(_) => return None,
                 Err(_) => {
@@ -907,6 +933,14 @@ impl SwitchEngine {
             let _ = (service, account);
             None
         }
+    }
+
+    pub fn read_keyring_entry(
+        service: &str,
+        account: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        Self::read_keyring_entry_metadata(service, account)
+            .map(|cred| (cred.refresh_token, cred.email))
     }
 
     /// 按 slottedTokenStorage 槽位优先级读取系统凭据（纯函数，便于单测隔离系统 Keyring）
@@ -943,6 +977,39 @@ impl SwitchEngine {
     /// 读取 Unified 槽位 (`gemini` / `antigravity-unified`) 的 `(refresh_token, email)`
     pub fn read_unified_system_keyring_credential() -> Option<(Option<String>, Option<String>)> {
         Self::read_keyring_entry(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT)
+    }
+
+    /// 跨平台读取系统级钥匙串/凭据管理器中当前活跃槽位的凭据与元数据
+    pub fn read_system_keyring_metadata() -> Option<KeyringCredential> {
+        if Self::is_unified_session_active() {
+            Self::read_keyring_entry_metadata(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT).or_else(
+                || Self::read_keyring_entry_metadata(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT),
+            )
+        } else {
+            Self::read_keyring_entry_metadata(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT)
+        }
+    }
+
+    /// 读取 Legacy 槽位 (`gemini` / `antigravity`) 的凭据与元数据
+    pub fn read_legacy_system_keyring_metadata() -> Option<KeyringCredential> {
+        Self::read_keyring_entry_metadata(KEYRING_SERVICE, KEYRING_LEGACY_ACCOUNT)
+    }
+
+    /// 读取 Unified 槽位 (`gemini` / `antigravity-unified`) 的凭据与元数据
+    pub fn read_unified_system_keyring_metadata() -> Option<KeyringCredential> {
+        Self::read_keyring_entry_metadata(KEYRING_SERVICE, KEYRING_UNIFIED_ACCOUNT)
+    }
+
+    /// 读取桌面端文件凭据回退 `~/.gemini/jetski-standalone-oauth-token` 的凭据与元数据
+    pub fn read_jetski_standalone_metadata() -> Option<KeyringCredential> {
+        let home = dirs::home_dir()?;
+        let path = home.join(".gemini").join("jetski-standalone-oauth-token");
+        if path.exists() {
+            if let Ok(content) = fs::read_to_string(&path) {
+                return Self::parse_credential_metadata(&content);
+            }
+        }
+        None
     }
 
     /// 读取桌面端文件凭据回退 `~/.gemini/jetski-standalone-oauth-token`（当系统 Keyring 不可用或被拒访问时使用）

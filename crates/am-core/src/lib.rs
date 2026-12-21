@@ -641,18 +641,40 @@ impl AntigravityManager {
                     quota.raw_tier = fetched_raw_tier
                         .or_else(|| account.quota.as_ref().and_then(|q| q.raw_tier.clone()));
                 }
+                if quota.is_forbidden == Some(true) {
+                    quota.is_forbidden = Some(false);
+                }
+                if quota.forbidden_reason.is_some() {
+                    quota.forbidden_reason = None;
+                }
+                // 若历史误标为 antigravity_gcp 但服务端返回个人消费者套餐，自动纠正为 Unified 个人客户端
+                if account.token.oauth_client_key.as_deref() == Some(auth::BUILTIN_GCP_CLIENT_KEY)
+                    && quota
+                        .raw_tier
+                        .as_deref()
+                        .is_some_and(quota::QuotaClient::is_consumer_personal_raw_tier)
+                {
+                    account.token.oauth_client_key =
+                        Some(auth::BUILTIN_UNIFIED_CLIENT_KEY.to_string());
+                    account.token.is_gcp_tos = Some(false);
+                }
                 account.quota = Some(quota.clone());
                 // 成功时解除以往的临时错误标记
-                if account.disabled
-                    && account
-                        .disabled_reason
-                        .as_deref()
-                        .unwrap_or("")
-                        .contains("403")
+                let disabled_lower = account
+                    .disabled_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if (account.disabled || account.disabled_reason.is_some())
+                    && (disabled_lower.contains("403") || disabled_lower.contains("forbidden"))
                 {
                     account.disabled = false;
                     account.disabled_reason = None;
+                    account.disabled_at = None;
                 }
+                account.validation_blocked = false;
+                account.validation_blocked_until = None;
+                account.validation_url = None;
                 self.storage.save_account(&account)?;
                 self.record_quota_snapshot_best_effort(&account, false);
                 Ok(quota)
@@ -663,6 +685,28 @@ impl AntigravityManager {
                 self.storage.save_account(&account)?;
                 self.record_quota_snapshot_best_effort(&account, false);
                 Err(anyhow!("Account Disabled: {}", reason))
+            }
+            QuotaFetchResult::ValidationRequired {
+                reason,
+                validation_url,
+            } => {
+                account.validation_blocked = true;
+                account.validation_url = validation_url;
+                let disabled_lower = account
+                    .disabled_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if account.disabled
+                    && (disabled_lower.contains("403") || disabled_lower.contains("forbidden"))
+                {
+                    account.disabled = false;
+                    account.disabled_reason = None;
+                    account.disabled_at = None;
+                }
+                self.storage.save_account(&account)?;
+                self.record_quota_snapshot_best_effort(&account, false);
+                Err(anyhow!("Account Validation Required: {}", reason))
             }
             QuotaFetchResult::TransientError(msg) => Err(anyhow!("Transient error: {}", msg)),
         }
@@ -1084,6 +1128,9 @@ impl AntigravityManager {
             acc.disabled = false;
             acc.disabled_reason = None;
             acc.disabled_at = None;
+            acc.validation_blocked = false;
+            acc.validation_blocked_until = None;
+            acc.validation_url = None;
             (id, acc)
         } else {
             let id = uuid::Uuid::new_v4().to_string();
@@ -1163,27 +1210,66 @@ impl AntigravityManager {
         self.save_account_from_token_info(token_info, vec![]).await
     }
 
+    fn local_oauth_hint_from_keyring(cred: &switcher::KeyringCredential) -> auth::LocalOAuthHint {
+        if let Some(method) = cred.auth_method.as_deref() {
+            let lower = method.to_ascii_lowercase();
+            if lower.contains("enterprise")
+                || lower.contains("business")
+                || lower.contains("gcp")
+                || lower.contains("vertex")
+                || lower.contains("workforce")
+            {
+                return auth::LocalOAuthHint::Enterprise;
+            }
+        }
+        if cred.unified {
+            auth::LocalOAuthHint::ConsumerUnified
+        } else {
+            auth::LocalOAuthHint::Unknown
+        }
+    }
+
     /// 从本地客户端 (Antigravity / Antigravity IDE / Keyring / CLI) 只读扫描并导入账号
     pub async fn import_accounts_from_local_db(&self) -> Result<Vec<Account>> {
-        let candidates: Vec<Option<String>> = tokio::task::spawn_blocking(|| {
-            vec![
-                switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity"),
-                switcher::SwitchEngine::read_system_keyring_credential().and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_legacy_system_keyring_credential()
-                    .and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_unified_system_keyring_credential()
-                    .and_then(|(rt, _)| rt),
-                switcher::SwitchEngine::read_jetski_standalone_credential().and_then(|(rt, _)| rt),
-            ]
-        })
-        .await
-        .map_err(|e| anyhow!("Local DB scan task join error: {}", e))?;
+        let candidates: Vec<Option<(String, auth::LocalOAuthHint)>> =
+            tokio::task::spawn_blocking(|| {
+                let mut items: Vec<Option<(String, auth::LocalOAuthHint)>> = Vec::new();
+                let mut push_cred = |cred: Option<switcher::KeyringCredential>| {
+                    if let Some(c) = cred {
+                        let hint = Self::local_oauth_hint_from_keyring(&c);
+                        if let Some(rt) = c.refresh_token {
+                            items.push(Some((rt, hint)));
+                        }
+                    }
+                };
+                push_cred(switcher::SwitchEngine::read_system_keyring_metadata());
+                push_cred(switcher::SwitchEngine::read_unified_system_keyring_metadata());
+                push_cred(switcher::SwitchEngine::read_legacy_system_keyring_metadata());
+                push_cred(switcher::SwitchEngine::read_jetski_standalone_metadata());
+                items.push(
+                    switcher::SwitchEngine::extract_refresh_token_from_sqlite("Antigravity")
+                        .map(|rt| (rt, auth::LocalOAuthHint::Unknown)),
+                );
+                items
+            })
+            .await
+            .map_err(|e| anyhow!("Local DB scan task join error: {}", e))?;
 
-        let mut unique_tokens = Vec::new();
-        for rt in candidates.into_iter().flatten() {
+        let mut unique_tokens: Vec<(String, auth::LocalOAuthHint)> = Vec::new();
+        for (rt, hint) in candidates.into_iter().flatten() {
             let trimmed = rt.trim().to_string();
-            if !trimmed.is_empty() && !unique_tokens.contains(&trimmed) {
-                unique_tokens.push(trimmed);
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some((_, existing_hint)) = unique_tokens.iter_mut().find(|(t, _)| *t == trimmed)
+            {
+                if *existing_hint == auth::LocalOAuthHint::Unknown
+                    && hint != auth::LocalOAuthHint::Unknown
+                {
+                    *existing_hint = hint;
+                }
+            } else {
+                unique_tokens.push((trimmed, hint));
             }
         }
 
@@ -1193,12 +1279,20 @@ impl AntigravityManager {
 
         let mut imported = Vec::new();
         let mut last_err: Option<anyhow::Error> = None;
-        for rt in unique_tokens {
+        for (rt, hint) in unique_tokens {
             match self
-                .add_account_by_token_with_client(&rt, vec![], None)
+                .oauth
+                .refresh_access_token_for_local_import(&rt, hint)
                 .await
             {
-                Ok(acc) => imported.push(acc),
+                Ok(token_info) => match self.save_account_from_token_info(token_info, vec![]).await
+                {
+                    Ok(acc) => imported.push(acc),
+                    Err(e) => {
+                        tracing::warn!("Failed to import discovered local token: {}", e);
+                        last_err = Some(e);
+                    }
+                },
                 Err(e) => {
                     tracing::warn!("Failed to import discovered local token: {}", e);
                     last_err = Some(e);

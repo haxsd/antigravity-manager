@@ -3,10 +3,11 @@ import type { BackendAccount, QuotaSummary } from '../api';
 export type AccountTier = 'ULTRA' | 'ENTERPRISE' | 'PRO' | 'PLUS' | 'FREE';
 
 /**
- * 复用 Antigravity Tools (`src/types/account.ts#getAccountTier`) 的权威订阅等级判定逻辑：
- * 1. 先检查 enterprise / gcp_ / oauth_client_key (antigravity_gcp / gcp / vertex)
- * 2. 再检查 ultra / helium -> free / starter -> pro / premium / advanced
- * 3. 无有效标识时兜底返回 FREE（绝不按模型列表或用户标签猜测）
+ * 订阅等级判定：
+ * 1. 服务端显式返回 enterprise / gcp_ 时判为 ENTERPRISE
+ * 2. 服务端明确的个人订阅等级（ultra/helium、plus、pro/premium/advanced）优先于客户端启发式
+ * 3. 仅在缺少 rawTier 时按 GCP/Vertex 客户端标识兜底判为 ENTERPRISE
+ * 4. 无有效标识时兜底返回 FREE（绝不按模型列表或用户标签猜测）
  */
 export function getAccountTier(account: {
   quota?: QuotaSummary | null;
@@ -15,28 +16,35 @@ export function getAccountTier(account: {
   const rawTier = account.quota?.subscription_tier?.trim().toLowerCase();
   const clientKey = account.token?.oauth_client_key?.trim().toLowerCase();
   const isEnterpriseClient = Boolean(
-    clientKey &&
+    account.token?.is_gcp_tos !== false &&
+      clientKey &&
       (clientKey === 'antigravity_gcp' ||
         clientKey.includes('gcp') ||
         clientKey.includes('vertex'))
   );
+  const quotaRawTier = account.quota?.raw_tier?.trim().toLowerCase() ?? '';
+  const hasPlus = Boolean(
+    rawTier?.includes('plus') ||
+      ((!rawTier || rawTier === 'free') && quotaRawTier.includes('plus'))
+  );
 
-  if (rawTier?.includes('enterprise') || rawTier?.startsWith('gcp_') || isEnterpriseClient) {
+  if (rawTier?.includes('enterprise') || rawTier?.startsWith('gcp_')) {
     return 'ENTERPRISE';
   }
-
-  if (rawTier?.includes('plus') || ((!rawTier || rawTier === 'free') && account.quota?.raw_tier?.toLowerCase().includes('plus'))) return 'PLUS';
-  if (!rawTier) return 'FREE';
-
-  if (rawTier.includes('ultra') || rawTier.includes('helium')) return 'ULTRA';
-  if (rawTier.includes('free') || rawTier.includes('starter')) return 'FREE';
+  if (rawTier?.includes('ultra') || rawTier?.includes('helium')) return 'ULTRA';
+  if (hasPlus) return 'PLUS';
   if (
-    rawTier.includes('pro') ||
-    rawTier.includes('premium') ||
-    rawTier.includes('advanced')
+    rawTier?.includes('pro') ||
+    rawTier?.includes('premium') ||
+    rawTier?.includes('advanced')
   ) {
     return 'PRO';
   }
+  if (!rawTier && isEnterpriseClient) {
+    return 'ENTERPRISE';
+  }
+  if (!rawTier) return 'FREE';
+  if (rawTier.includes('free') || rawTier.includes('starter')) return 'FREE';
 
   return 'FREE';
 }

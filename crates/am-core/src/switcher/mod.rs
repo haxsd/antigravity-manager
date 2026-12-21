@@ -3,6 +3,7 @@ pub mod coordinator;
 pub mod disclaimer;
 mod ide_db;
 mod keyring;
+pub use keyring::KeyringCredential;
 mod process;
 pub mod protobuf;
 
@@ -550,6 +551,67 @@ mod tests {
                 Some("1//unified-refresh".to_string()),
                 Some("unified@gmail.com".to_string())
             ))
+        );
+    }
+
+    #[test]
+    fn parse_credential_metadata_preserves_unified_and_enterprise_metadata() {
+        use super::KeyringCredential;
+
+        let unified_json = serde_json::json!({
+            "auth_method": "consumer",
+            "unified": true,
+            "writer_id": "writer-uuid-test",
+            "id_token_email": "unified@gmail.com",
+            "token": {
+                "access_token": "ya29.unified-access",
+                "refresh_token": "1//unified-refresh",
+                "token_type": "Bearer",
+                "expiry": "2026-12-13T10:00:00Z"
+            }
+        })
+        .to_string();
+
+        assert_eq!(
+            SwitchEngine::parse_credential_metadata(&unified_json),
+            Some(KeyringCredential {
+                refresh_token: Some("1//unified-refresh".to_string()),
+                email: Some("unified@gmail.com".to_string()),
+                auth_method: Some("consumer".to_string()),
+                unified: true,
+            })
+        );
+
+        let encoded = format!(
+            "go-keyring-base64:{}",
+            general_purpose::STANDARD.encode(&unified_json)
+        );
+        let parsed_encoded =
+            SwitchEngine::parse_credential_metadata(&encoded).expect("parse encoded payload");
+        assert_eq!(parsed_encoded.auth_method.as_deref(), Some("consumer"));
+        assert!(parsed_encoded.unified);
+        assert_eq!(
+            parsed_encoded.refresh_token.as_deref(),
+            Some("1//unified-refresh")
+        );
+
+        let enterprise_json = serde_json::json!({
+            "auth_method": "enterprise",
+            "id_token_email": "corp@example.com",
+            "token": {
+                "refresh_token": "1//ent-refresh",
+                "token_type": "Bearer"
+            }
+        })
+        .to_string();
+        assert_eq!(
+            SwitchEngine::parse_credential_metadata(&enterprise_json),
+            Some(KeyringCredential {
+                refresh_token: Some("1//ent-refresh".to_string()),
+                email: Some("corp@example.com".to_string()),
+                auth_method: Some("enterprise".to_string()),
+                unified: false,
+            })
         );
     }
 

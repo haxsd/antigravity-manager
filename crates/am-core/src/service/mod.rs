@@ -536,8 +536,36 @@ impl CoreDaemonService {
                         summary.raw_tier = fetched_raw_tier
                             .or_else(|| acc.quota.as_ref().and_then(|q| q.raw_tier.clone()));
                     }
+                    if acc.token.oauth_client_key.as_deref()
+                        == Some(crate::auth::BUILTIN_GCP_CLIENT_KEY)
+                        && summary
+                            .raw_tier
+                            .as_deref()
+                            .is_some_and(crate::quota::QuotaClient::is_consumer_personal_raw_tier)
+                    {
+                        acc.token.oauth_client_key =
+                            Some(crate::auth::BUILTIN_UNIFIED_CLIENT_KEY.to_string());
+                        acc.token.is_gcp_tos = Some(false);
+                    }
                     acc.quota = Some(summary);
-                    acc.token.project_id = pid;
+                    if let Some(p) = pid {
+                        acc.token.project_id = Some(p);
+                    }
+                    let disabled_lower = acc
+                        .disabled_reason
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if (acc.disabled || acc.disabled_reason.is_some())
+                        && (disabled_lower.contains("403") || disabled_lower.contains("forbidden"))
+                    {
+                        acc.disabled = false;
+                        acc.disabled_reason = None;
+                        acc.disabled_at = None;
+                    }
+                    acc.validation_blocked = false;
+                    acc.validation_blocked_until = None;
+                    acc.validation_url = None;
                     let _ = self.storage.save_account(&acc);
                     crate::AntigravityManager::from_arcs(
                         Arc::clone(&self.storage),
@@ -558,6 +586,7 @@ impl CoreDaemonService {
                         .record_quota_snapshot_for_account(&acc, true);
                     }
                 }
+                crate::quota::QuotaFetchResult::ValidationRequired { .. } => {}
                 crate::quota::QuotaFetchResult::NeedDisable { .. } => {}
             }
         }

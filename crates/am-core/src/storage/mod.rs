@@ -385,6 +385,23 @@ impl StorageManager {
                     if let (Some(existing_obj), Some(new_obj)) =
                         (existing_val.as_object_mut(), new_val.as_object())
                     {
+                        const CLEARABLE_ACCOUNT_OPTION_KEYS: &[&str] = &[
+                            "disabled_reason",
+                            "disabled_at",
+                            "banned_reason",
+                            "banned_at",
+                            "banned_code",
+                            "proxy_disabled_reason",
+                            "proxy_disabled_at",
+                            "validation_blocked_until",
+                            "validation_url",
+                            "ban_appeal_url",
+                        ];
+                        for key in CLEARABLE_ACCOUNT_OPTION_KEYS {
+                            if !new_obj.contains_key(*key) {
+                                let _ = existing_obj.remove(*key);
+                            }
+                        }
                         for (k, v) in new_obj {
                             if k == "token" {
                                 if let (Some(et), Some(nt)) = (
@@ -630,6 +647,23 @@ impl StorageManager {
             account.validation_blocked_until = None;
             account.validation_url = None;
 
+            // 如果 disabled 是由于 403 触发的，则一并恢复
+            if account.disabled {
+                let lower = account
+                    .disabled_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase();
+                if lower.contains("403")
+                    || lower.contains("forbidden")
+                    || lower.contains("permission_denied")
+                {
+                    account.disabled = false;
+                    account.disabled_reason = None;
+                    account.disabled_at = None;
+                }
+            }
+
             // 如果 proxy_disabled 是由于 403 触发的，则一并恢复
             if let Some(ref reason) = account.proxy_disabled_reason {
                 let lower = reason.to_lowercase();
@@ -796,6 +830,46 @@ mod tests {
         // 不存在账号的删除不报错（保持幂等）
         storage.delete_account("delta-0005").unwrap();
 
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn save_account_clears_none_status_fields_while_preserving_unknown_fields() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("am-storage-clear-none-{}", uuid::Uuid::new_v4()));
+        let storage = StorageManager::with_dir(tmp_dir.clone()).unwrap();
+
+        let mut acc = sample_account("clear-0006", "clear@example.com");
+        acc.disabled_reason = Some("Google Account Forbidden (403)".to_string());
+        acc.validation_url = Some("https://accounts.google.com/verify".to_string());
+        acc.proxy_disabled_reason = Some("forbidden (403)".to_string());
+        storage.save_account(&acc).unwrap();
+
+        // 注入未知扩展字段，模拟主分支扩展元数据
+        let path = tmp_dir.join("accounts").join("clear-0006.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().insert(
+            "upstream_custom_meta".to_string(),
+            serde_json::json!({ "keep": true }),
+        );
+        fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+        // 清空状态字段并再次保存
+        acc.disabled_reason = None;
+        acc.validation_url = None;
+        acc.proxy_disabled_reason = None;
+        storage.save_account(&acc).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let obj = saved.as_object().unwrap();
+        assert!(!obj.contains_key("disabled_reason"));
+        assert!(!obj.contains_key("validation_url"));
+        assert!(!obj.contains_key("proxy_disabled_reason"));
+        assert_eq!(obj["upstream_custom_meta"]["keep"], true);
+
+        drop(storage);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -15,6 +15,15 @@ pub const GCP_CLIENT_SECRET: &str = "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";
 
 pub const BUILTIN_STANDARD_CLIENT_KEY: &str = "antigravity";
 pub const BUILTIN_GCP_CLIENT_KEY: &str = "antigravity_gcp";
+pub const BUILTIN_UNIFIED_CLIENT_KEY: &str = "antigravity_unified";
+
+/// 本地凭据来源的 OAuth 客户端提示，用于区分 Unified 个人登录与企业 GCP 账号
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalOAuthHint {
+    Unknown,
+    ConsumerUnified,
+    Enterprise,
+}
 
 pub const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -81,6 +90,14 @@ impl OAuthClient {
             .filter(|k| !k.is_empty())
             .map(|k| k.to_ascii_lowercase());
         if let Some(ref key) = normalized {
+            if key == BUILTIN_UNIFIED_CLIENT_KEY || key == "unified" {
+                return (
+                    BUILTIN_UNIFIED_CLIENT_KEY,
+                    GCP_CLIENT_ID,
+                    GCP_CLIENT_SECRET,
+                    false,
+                );
+            }
             if key == BUILTIN_GCP_CLIENT_KEY
                 || key == "enterprise"
                 || key.contains("gcp")
@@ -259,10 +276,10 @@ impl OAuthClient {
         client_key: Option<&str>,
     ) -> Result<TokenInfo> {
         let primary = Self::resolve_client_credentials(client_key);
-        let fallback = if primary.0 == BUILTIN_GCP_CLIENT_KEY {
+        let fallback = if primary.0 == BUILTIN_UNIFIED_CLIENT_KEY {
             Self::resolve_client_credentials(Some(BUILTIN_STANDARD_CLIENT_KEY))
         } else {
-            Self::resolve_client_credentials(Some(BUILTIN_GCP_CLIENT_KEY))
+            Self::resolve_client_credentials(Some(BUILTIN_UNIFIED_CLIENT_KEY))
         };
 
         match self
@@ -294,17 +311,72 @@ impl OAuthClient {
         }
     }
 
+    fn is_oauth_client_mismatch(status: reqwest::StatusCode, body: &str) -> bool {
+        if !status.is_client_error() {
+            return false;
+        }
+        let lower = body.to_ascii_lowercase();
+        lower.contains("unauthorized_client") || lower.contains("invalid_client")
+    }
+
     fn should_fallback_oauth_client(
         client_key: Option<&str>,
         status: reqwest::StatusCode,
         body: &str,
     ) -> bool {
         let has_known_client = client_key.map(str::trim).is_some_and(|k| !k.is_empty());
-        if has_known_client || !status.is_client_error() {
+        if has_known_client {
             return false;
         }
-        let lower = body.to_ascii_lowercase();
-        lower.contains("unauthorized_client") || lower.contains("invalid_client")
+        Self::is_oauth_client_mismatch(status, body)
+    }
+
+    pub fn local_import_client_order(hint: LocalOAuthHint) -> [&'static str; 2] {
+        match hint {
+            LocalOAuthHint::ConsumerUnified => {
+                [BUILTIN_UNIFIED_CLIENT_KEY, BUILTIN_STANDARD_CLIENT_KEY]
+            }
+            LocalOAuthHint::Enterprise => [BUILTIN_GCP_CLIENT_KEY, BUILTIN_STANDARD_CLIENT_KEY],
+            LocalOAuthHint::Unknown => [BUILTIN_STANDARD_CLIENT_KEY, BUILTIN_UNIFIED_CLIENT_KEY],
+        }
+    }
+
+    /// 按本地凭据元数据提示刷新 Access Token，仅在客户端不匹配 (4xx unauthorized_client/invalid_client) 时回退第二个客户端
+    pub async fn refresh_access_token_for_local_import(
+        &self,
+        refresh_token: &str,
+        hint: LocalOAuthHint,
+    ) -> Result<TokenInfo> {
+        let [first, second] = Self::local_import_client_order(hint);
+        let primary = Self::resolve_client_credentials(Some(first));
+        match self
+            .refresh_with_credentials(refresh_token, primary.0, primary.1, primary.2, primary.3)
+            .await
+        {
+            Ok(info) => Ok(info),
+            Err((status, body)) => {
+                let fallback_creds = Self::resolve_client_credentials(Some(second));
+                if Self::is_oauth_client_mismatch(status, &body) {
+                    if let Ok(info) = self
+                        .refresh_with_credentials(
+                            refresh_token,
+                            fallback_creds.0,
+                            fallback_creds.1,
+                            fallback_creds.2,
+                            fallback_creds.3,
+                        )
+                        .await
+                    {
+                        return Ok(info);
+                    }
+                }
+                Err(anyhow!(
+                    "OAuth refresh failed with status {}: {}",
+                    status,
+                    body
+                ))
+            }
+        }
     }
 
     /// 获取 Google 账号用户信息
@@ -386,5 +458,37 @@ mod tests {
             reqwest::StatusCode::BAD_REQUEST,
             r#"{"error":"invalid_client"}"#
         ));
+    }
+
+    #[test]
+    fn resolves_unified_consumer_client_without_gcp_tos() {
+        let (key_uni, id_uni, sec_uni, gcp_uni) =
+            OAuthClient::resolve_client_credentials(Some("antigravity_unified"));
+        assert_eq!(key_uni, BUILTIN_UNIFIED_CLIENT_KEY);
+        assert_eq!(id_uni, GCP_CLIENT_ID);
+        assert_eq!(sec_uni, GCP_CLIENT_SECRET);
+        assert!(!gcp_uni);
+
+        let (key_alias, id_alias, _, gcp_alias) =
+            OAuthClient::resolve_client_credentials(Some("unified"));
+        assert_eq!(key_alias, BUILTIN_UNIFIED_CLIENT_KEY);
+        assert_eq!(id_alias, GCP_CLIENT_ID);
+        assert!(!gcp_alias);
+    }
+
+    #[test]
+    fn local_import_client_order_covers_all_hints() {
+        assert_eq!(
+            OAuthClient::local_import_client_order(LocalOAuthHint::ConsumerUnified),
+            [BUILTIN_UNIFIED_CLIENT_KEY, BUILTIN_STANDARD_CLIENT_KEY]
+        );
+        assert_eq!(
+            OAuthClient::local_import_client_order(LocalOAuthHint::Enterprise),
+            [BUILTIN_GCP_CLIENT_KEY, BUILTIN_STANDARD_CLIENT_KEY]
+        );
+        assert_eq!(
+            OAuthClient::local_import_client_order(LocalOAuthHint::Unknown),
+            [BUILTIN_STANDARD_CLIENT_KEY, BUILTIN_UNIFIED_CLIENT_KEY]
+        );
     }
 }
