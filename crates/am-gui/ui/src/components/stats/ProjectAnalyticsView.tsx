@@ -85,16 +85,28 @@ export const ProjectAnalyticsView: React.FC<ProjectAnalyticsViewProps> = ({
     };
   }, [dropdownOpen]);
 
+  const formatProjectLabel = (name?: string): string => {
+    if (!name) return '—';
+    if (name === '__ALL__') return tUi(lang, 'stats_all_projects_agg');
+    return name;
+  };
+
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return selectableProjects;
-    return selectableProjects.filter(
-      (p) =>
+    return selectableProjects.filter((p) => {
+      const label =
+        p.workspaceName === '__ALL__'
+          ? tUi(lang, 'stats_all_projects_agg')
+          : p.workspaceName;
+      return (
+        label.toLowerCase().includes(q) ||
         p.workspaceName.toLowerCase().includes(q) ||
         p.path.toLowerCase().includes(q) ||
         p.preferredModel.toLowerCase().includes(q)
-    );
-  }, [selectableProjects, searchQuery]);
+      );
+    });
+  }, [selectableProjects, searchQuery, lang]);
 
   const currentIndex = useMemo(
     () => selectableProjects.findIndex((p) => p.workspaceName === selectedProjectName),
@@ -260,7 +272,7 @@ export const ProjectAnalyticsView: React.FC<ProjectAnalyticsViewProps> = ({
               onClick={() => setDropdownOpen((v) => !v)}
               className="w-full px-2.5 py-1 rounded-lg bg-gray-100/90 dark:bg-white/[0.05] border border-gray-200/60 dark:border-white/[0.08] text-[11px] font-semibold text-gray-900 dark:text-zinc-100 flex items-center justify-between gap-2 cursor-pointer hover:border-blue-400/60 transition-colors"
             >
-              <span className="truncate">{currentProject?.workspaceName || '—'}</span>
+              <span className="truncate">{formatProjectLabel(currentProject?.workspaceName)}</span>
               <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
             </button>
 
@@ -293,7 +305,7 @@ export const ProjectAnalyticsView: React.FC<ProjectAnalyticsViewProps> = ({
                           : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-white/[0.05]'
                       }`}
                     >
-                      <span className="truncate font-medium">{p.workspaceName}</span>
+                      <span className="truncate font-medium">{formatProjectLabel(p.workspaceName)}</span>
                       <span className="font-mono text-[10px] text-gray-400 shrink-0">
                         {fmtTok(p.totalTokens)}
                       </span>

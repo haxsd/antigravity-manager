@@ -299,16 +299,39 @@ impl StatsEngine {
             (String, u64, String, String, String, String, i64, bool),
         > = HashMap::new();
         let mut running_sessions_now = 0u64;
+        let antigravity_projects = Self::load_antigravity_projects(home);
+        let mut parent_map: HashMap<String, String> = HashMap::new();
 
         for root in session_roots(&home) {
             let conv_db_path = root.join("conversation_summaries.db");
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             if let Ok(conn) = Connection::open_with_flags(&conv_db_path, flags) {
-                if let Ok(mut stmt) = conn.prepare(
+                let mut columns: HashSet<String> = HashSet::new();
+                if let Ok(mut pragma_stmt) =
+                    conn.prepare("PRAGMA table_info(conversation_summaries)")
+                {
+                    if let Ok(col_rows) = pragma_stmt.query_map([], |row| row.get::<_, String>(1)) {
+                        for col in col_rows.flatten() {
+                            columns.insert(col);
+                        }
+                    }
+                }
+                let project_id_expr = if columns.contains("project_id") {
+                    "COALESCE(project_id, '')"
+                } else {
+                    "''"
+                };
+                let parent_id_expr = if columns.contains("parent_conversation_id") {
+                    "COALESCE(parent_conversation_id, '')"
+                } else {
+                    "''"
+                };
+                let sql = format!(
                     "SELECT conversation_id, title, step_count, last_modified_time, last_user_input_time, workspace_uris, \
-                     COALESCE(nesting_depth, 0), COALESCE(status, '') \
-                     FROM conversation_summaries ORDER BY last_modified_time DESC",
-                ) {
+                     COALESCE(nesting_depth, 0), COALESCE(status, ''), {project_id_expr}, {parent_id_expr} \
+                     FROM conversation_summaries ORDER BY last_modified_time DESC"
+                );
+                if let Ok(mut stmt) = conn.prepare(&sql) {
                     let rows = stmt.query_map([], |row| {
                         let id: String = row.get(0)?;
                         let title: String = row.get(1)?;
@@ -318,6 +341,8 @@ impl StatsEngine {
                         let uris: String = row.get(5).unwrap_or_default();
                         let depth: i64 = row.get(6).unwrap_or(0);
                         let status: String = row.get(7).unwrap_or_default();
+                        let project_id: String = row.get(8).unwrap_or_default();
+                        let parent_id: String = row.get(9).unwrap_or_default();
                         Ok((
                             id,
                             title,
@@ -327,21 +352,58 @@ impl StatsEngine {
                             uris,
                             depth,
                             status == "CASCADE_RUN_STATUS_RUNNING",
+                            project_id,
+                            parent_id,
                         ))
                     });
 
                     if let Ok(mapped_rows) = rows {
                         for item in mapped_rows.flatten() {
-                            let (id, title, steps, last_mod, last_input, uris, depth, is_running) =
-                                item;
-                            if conv_meta.get(&id).is_some_and(|old| old.2 >= last_mod) { continue; }
-                            if conv_meta.get(&id).is_some_and(|old| old.7) { running_sessions_now -= 1; }
+                            let (
+                                id,
+                                title,
+                                steps,
+                                last_mod,
+                                last_input,
+                                uris,
+                                depth,
+                                is_running,
+                                project_id,
+                                parent_id,
+                            ) = item;
+                            let pid = project_id.trim();
+                            if pid != "outside-of-project" && !parent_id.trim().is_empty() {
+                                parent_map.insert(id.clone(), parent_id.trim().to_string());
+                            }
+                            if conv_meta.get(&id).is_some_and(|old| old.2 >= last_mod) {
+                                continue;
+                            }
+                            if conv_meta.get(&id).is_some_and(|old| old.7) {
+                                running_sessions_now -= 1;
+                            }
                             if is_running {
                                 running_sessions_now += 1;
                             }
 
-                            let ws_name = Self::extract_workspace_name(&uris);
-                            let ws_path = Self::extract_workspace_path(&uris);
+                            let uri_ws_name = Self::extract_workspace_name(&uris);
+                            let uri_ws_path = Self::extract_workspace_path(&uris);
+                            let (ws_name, ws_path) = if !pid.is_empty()
+                                && pid != "outside-of-project"
+                            {
+                                if let Some((proj_name, proj_path)) = antigravity_projects.get(pid)
+                                {
+                                    let final_path = if !uri_ws_path.is_empty() {
+                                        uri_ws_path
+                                    } else {
+                                        proj_path.clone()
+                                    };
+                                    (proj_name.clone(), final_path)
+                                } else {
+                                    (uri_ws_name, uri_ws_path)
+                                }
+                            } else {
+                                (uri_ws_name, uri_ws_path)
+                            };
 
                             if active_session_id.is_empty() || last_mod > active_last_mod {
                                 active_session_id = id.clone();
@@ -355,13 +417,7 @@ impl StatsEngine {
                             conv_meta.insert(
                                 id,
                                 (
-                                    title,
-                                    steps,
-                                    last_mod,
-                                    last_input,
-                                    ws_name,
-                                    ws_path,
-                                    depth,
+                                    title, steps, last_mod, last_input, ws_name, ws_path, depth,
                                     is_running,
                                 ),
                             );
@@ -369,6 +425,45 @@ impl StatsEngine {
                     }
                 }
             }
+        }
+
+        // 子会话若缺少有效工作区/项目归属，沿 parent_conversation_id 链向上继承（最多 8 层防环）
+        for (conv_id, parent_id) in &parent_map {
+            let needs_inherit = conv_meta
+                .get(conv_id)
+                .map(|m| m.4.is_empty() || m.4 == "default")
+                .unwrap_or(false);
+            if !needs_inherit {
+                continue;
+            }
+            let mut cursor = parent_id.as_str();
+            let mut visited: HashSet<&str> = HashSet::new();
+            let mut inherited: Option<(String, String)> = None;
+            for _ in 0..8 {
+                if !visited.insert(cursor) {
+                    break;
+                }
+                let Some(parent_meta) = conv_meta.get(cursor) else {
+                    break;
+                };
+                if !parent_meta.4.is_empty() && parent_meta.4 != "default" {
+                    inherited = Some((parent_meta.4.clone(), parent_meta.5.clone()));
+                    break;
+                }
+                let Some(next_parent) = parent_map.get(cursor) else {
+                    break;
+                };
+                cursor = next_parent.as_str();
+            }
+            if let Some((p_name, p_path)) = inherited {
+                if let Some(meta) = conv_meta.get_mut(conv_id) {
+                    meta.4 = p_name;
+                    meta.5 = p_path;
+                }
+            }
+        }
+        if let Some(active_meta) = conv_meta.get(&active_session_id) {
+            active_workspace = active_meta.4.clone();
         }
 
         // 3. 优先扫描原生 conversations/*.db（纳秒级 TTFT/流式耗时/精确思考 Token/规范模型名/上下文水位），
@@ -516,12 +611,31 @@ impl StatsEngine {
                         cold_parsed_files += 1;
                     }
 
+                    let db_fps: Vec<TurnFingerprint> = cached
+                        .turns
+                        .iter()
+                        .map(|t| TurnFingerprint {
+                            host: "app",
+                            step_index: t.step_index,
+                            created_at_ts: t.created_at_ts,
+                            model: t.requested_model.clone(),
+                            input_tokens: t.input_tokens,
+                            cache_tokens: t.cache_tokens,
+                            output_tokens: t.output_tokens,
+                        })
+                        .collect();
+                    let (eff_ws_name, eff_ws_path) =
+                        dedup_tracker.resolve_workspace(&ws_name, &ws_path, &db_fps);
+                    if eff_ws_name != ws_name {
+                        inherited_workspaces.insert(conv_id.clone(), eff_ws_name.clone());
+                    }
+
                     for &step_ts_ms in &cached.step_timestamps {
                         if in_range(step_ts_ms) {
                             *host_steps
                                 .entry("app")
                                 .or_default()
-                                .entry(ws_name.clone())
+                                .entry(eff_ws_name.clone())
                                 .or_default() += 1;
                             total_steps_in_range += 1;
                             active_convs_in_range.insert(conv_id.clone());
@@ -555,7 +669,7 @@ impl StatsEngine {
                                 time_str: err.time_str.clone(),
                                 code: err.code.clone(),
                                 model: err.model.clone(),
-                                workspace_name: ws_name.clone(),
+                                workspace_name: eff_ws_name.clone(),
                                 session_title: conv_title.clone(),
                                 conversation_id: conv_id.clone(),
                                 message: err.message.clone(),
@@ -573,25 +687,6 @@ impl StatsEngine {
                                 }
                             }
                         }
-                    }
-
-                    let db_fps: Vec<TurnFingerprint> = cached
-                        .turns
-                        .iter()
-                        .map(|t| TurnFingerprint {
-                            host: "app",
-                            step_index: t.step_index,
-                            created_at_ts: t.created_at_ts,
-                            model: t.requested_model.clone(),
-                            input_tokens: t.input_tokens,
-                            cache_tokens: t.cache_tokens,
-                            output_tokens: t.output_tokens,
-                        })
-                        .collect();
-                    let (eff_ws_name, eff_ws_path) =
-                        dedup_tracker.resolve_workspace(&ws_name, &ws_path, &db_fps);
-                    if eff_ws_name != ws_name {
-                        inherited_workspaces.insert(conv_id.clone(), eff_ws_name.clone());
                     }
 
                     let db_dedup_enabled = dedup_tracker.should_dedup_session(&db_fps);
@@ -712,7 +807,7 @@ impl StatsEngine {
                         session_contexts.push(SessionContextItem {
                             session_id: conv_id.clone(),
                             title: conv_title.clone(),
-                            workspace: ws_name.clone(),
+                            workspace: eff_ws_name.clone(),
                             model: lt.requested_model.clone(),
                             used_tokens: used,
                             budget_tokens: budget,
@@ -1642,16 +1737,155 @@ impl StatsEngine {
         m.contains("claude") || m.contains("opus") || m.contains("sonnet")
     }
 
-    fn extract_workspace_name(uris: &str) -> String {
-        let raw = if let Some(pos) = uris.rfind('/') {
-            &uris[pos + 1..]
-        } else {
-            uris
+    /// 加载官方项目配置索引 (`~/.gemini/config/projects/*.json`)：`project_id -> (name, primary_path)`
+    fn load_antigravity_projects(home: &Path) -> HashMap<String, (String, String)> {
+        let mut projects = HashMap::new();
+        let projects_dir = home.join(".gemini/config/projects");
+        let Ok(entries) = std::fs::read_dir(&projects_dir) else {
+            return projects;
         };
-        let trimmed = raw.trim_matches(|c| c == '"' || c == ']' || c == '[' || c == '}');
-        urlencoding::decode(trimmed)
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) else {
+                continue;
+            };
+            // 跳过 sidecar 内部项目（如 swarm/swarm_board）
+            if val.get("sidecar").is_some_and(|v| !v.is_null()) {
+                continue;
+            }
+            let id = val
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                });
+            let Some(id) = id else {
+                continue;
+            };
+            if id == "outside-of-project" {
+                continue;
+            }
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let Some(name) = name else {
+                continue;
+            };
+
+            let primary_path = val
+                .get("projectResources")
+                .and_then(|v| v.get("resources"))
+                .and_then(|v| v.as_array())
+                .and_then(|resources| {
+                    resources.iter().find_map(|res| {
+                        res.get("gitFolder")
+                            .and_then(|g| g.get("folderUri"))
+                            .and_then(|v| v.as_str())
+                            .or_else(|| res.get("folderUri").and_then(|v| v.as_str()))
+                            .or_else(|| res.get("workspaceUri").and_then(|v| v.as_str()))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(Self::format_single_workspace_path)
+                    })
+                })
+                .unwrap_or_default();
+
+            projects.insert(id, (name, primary_path));
+        }
+        projects
+    }
+
+    fn parse_workspace_uris(uris: &str) -> Vec<String> {
+        let trimmed = uris.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(trimmed) {
+            return list
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        if let Ok(single) = serde_json::from_str::<String>(trimmed) {
+            let cleaned = single.trim().to_string();
+            if !cleaned.is_empty() {
+                return vec![cleaned];
+            }
+        }
+        let raw = trimmed.trim_matches(|c| c == '"' || c == ']' || c == '[' || c == '}');
+        if raw.is_empty() {
+            Vec::new()
+        } else {
+            vec![raw.to_string()]
+        }
+    }
+
+    fn format_single_workspace_path(uri: &str) -> String {
+        let raw = uri
+            .trim()
+            .trim_matches(|c| c == '"' || c == ']' || c == '[' || c == '}');
+        let decoded = urlencoding::decode(raw)
             .map(|s| s.into_owned())
-            .unwrap_or_else(|_| trimmed.to_string())
+            .unwrap_or_else(|_| raw.to_string());
+        let after_scheme = if let Some(rest) = decoded.strip_prefix("file://") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2] == b':'
+            {
+                &rest[1..]
+            } else {
+                rest
+            }
+        } else {
+            decoded.as_str()
+        };
+        let normalized = after_scheme.replace('\\', "/");
+        let trimmed = normalized.trim_end_matches('/');
+        if let Some(pos) = trimmed.find("/Users/") {
+            let path_part = &trimmed[pos..];
+            if let Some(slash_pos) = path_part[7..].find('/') {
+                format!("~{}", &path_part[7 + slash_pos..])
+            } else {
+                path_part.to_string()
+            }
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn extract_single_workspace_name(uri: &str) -> String {
+        let decoded = urlencoding::decode(uri.trim())
+            .map(|s| s.into_owned())
+            .unwrap_or_else(|_| uri.trim().to_string());
+        let normalized = decoded.replace('\\', "/");
+        let trimmed = normalized.trim_end_matches('/');
+        trimmed.rsplit('/').next().unwrap_or("").trim().to_string()
+    }
+
+    fn extract_workspace_name(uris: &str) -> String {
+        Self::parse_workspace_uris(uris)
+            .first()
+            .map(|u| Self::extract_single_workspace_name(u))
+            .unwrap_or_default()
     }
 
     /// 从真实 `quota_groups` 中提取 5h / weekly 窗口剩余额度与重置时间。
@@ -1704,20 +1938,10 @@ impl StatsEngine {
     }
 
     fn extract_workspace_path(uris: &str) -> String {
-        let raw = uris.trim_matches(|c| c == '"' || c == ']' || c == '[' || c == '}');
-        let unencoded = urlencoding::decode(raw)
-            .map(|s| s.into_owned())
-            .unwrap_or_else(|_| raw.to_string());
-        if let Some(pos) = unencoded.find("/Users/") {
-            let path_part = &unencoded[pos..];
-            if let Some(slash_pos) = path_part[7..].find('/') {
-                format!("~{}", &path_part[7 + slash_pos..])
-            } else {
-                path_part.to_string()
-            }
-        } else {
-            unencoded
-        }
+        Self::parse_workspace_uris(uris)
+            .first()
+            .map(|u| Self::format_single_workspace_path(u))
+            .unwrap_or_default()
     }
 
     fn estimate_session_context_tokens(steps: u64) -> (u64, u64, u64, u64, u64) {
@@ -1831,6 +2055,197 @@ mod tests {
         // Shared prefix (120 + 230 = 350) counted once + diverged turn (60) counted once = 3 requests, 410 tokens
         assert_eq!(report.total_requests, 3);
         assert_eq!(report.total_tokens, 410);
+
+        drop(storage);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn extract_workspace_uses_primary_uri_from_json_array() {
+        let uris = r#"["file:///f%3A/dev/github_projects/Antigravity_manager_dev","file:///f%3A/dev/github_projects/haxsd-dev-records"]"#;
+        assert_eq!(
+            StatsEngine::extract_workspace_name(uris),
+            "Antigravity_manager_dev"
+        );
+        assert_eq!(
+            StatsEngine::extract_workspace_path(uris),
+            "f:/dev/github_projects/Antigravity_manager_dev"
+        );
+
+        assert_eq!(
+            StatsEngine::extract_workspace_name(r#"["file:///Users/alice/dev/memweave_dev"]"#),
+            "memweave_dev"
+        );
+        assert_eq!(
+            StatsEngine::extract_workspace_path(r#"["file:///Users/alice/dev/memweave_dev"]"#),
+            "~/dev/memweave_dev"
+        );
+        assert_eq!(StatsEngine::extract_workspace_name(""), "");
+        assert_eq!(StatsEngine::extract_workspace_path(""), "");
+    }
+
+    #[test]
+    fn resolves_project_name_from_project_id_and_inherits_parent_conversation() {
+        let root =
+            std::env::temp_dir().join(format!("am-stats-project-resolve-{}", uuid::Uuid::new_v4()));
+        let projects_dir = root.join(".gemini/config/projects");
+        std::fs::create_dir_all(&projects_dir).unwrap();
+        std::fs::write(
+            projects_dir.join("590e36e2-ffe9-4e8f-b5cd-254fbd1513e0.json"),
+            serde_json::json!({
+                "id": "590e36e2-ffe9-4e8f-b5cd-254fbd1513e0",
+                "name": "antigravity_manager_dev",
+                "projectResources": {
+                    "resources": [
+                        {
+                            "gitFolder": {
+                                "folderUri": "file:///f%3A/dev/github_projects/Antigravity_manager_dev"
+                            }
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            projects_dir.join("outside-of-project.json"),
+            serde_json::json!({
+                "id": "outside-of-project",
+                "name": "Outside of Project"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let agy_dir = root.join(".gemini/antigravity");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let conn = rusqlite::Connection::open(agy_dir.join("conversation_summaries.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT,
+                step_count INTEGER,
+                last_modified_time TEXT,
+                last_user_input_time TEXT,
+                workspace_uris TEXT,
+                nesting_depth INTEGER,
+                status TEXT,
+                project_id TEXT,
+                parent_conversation_id TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, step_count, last_modified_time, last_user_input_time,
+                workspace_uris, nesting_depth, status, project_id, parent_conversation_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                "conv-main",
+                "主会话",
+                2_i64,
+                "2026-12-21 06:07:58+00:00",
+                "2026-12-21 06:00:00+00:00",
+                r#"["file:///f%3A/dev/github_projects/Antigravity_manager_dev","file:///f%3A/dev/github_projects/haxsd-dev-records"]"#,
+                0_i64,
+                "CASCADE_RUN_STATUS_RUNNING",
+                "590e36e2-ffe9-4e8f-b5cd-254fbd1513e0",
+                ""
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, step_count, last_modified_time, last_user_input_time,
+                workspace_uris, nesting_depth, status, project_id, parent_conversation_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                "conv-child",
+                "子会话",
+                1_i64,
+                "2026-12-21 06:08:00+00:00",
+                "2026-12-21 06:01:00+00:00",
+                "",
+                1_i64,
+                "CASCADE_RUN_STATUS_IDLE",
+                "",
+                "conv-main"
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, step_count, last_modified_time, last_user_input_time,
+                workspace_uris, nesting_depth, status, project_id, parent_conversation_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                "conv-outside",
+                "外部对话",
+                1_i64,
+                "2026-12-21 06:05:00+00:00",
+                "2026-12-21 06:00:00+00:00",
+                "",
+                0_i64,
+                "CASCADE_RUN_STATUS_IDLE",
+                "outside-of-project",
+                ""
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let main_logs = agy_dir.join("brain/conv-main/.system_generated/logs");
+        let child_logs = agy_dir.join("brain/conv-child/.system_generated/logs");
+        let outside_logs = agy_dir.join("brain/conv-outside/.system_generated/logs");
+        std::fs::create_dir_all(&main_logs).unwrap();
+        std::fs::create_dir_all(&child_logs).unwrap();
+        std::fs::create_dir_all(&outside_logs).unwrap();
+        std::fs::write(
+            main_logs.join("transcript.jsonl"),
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:00:00Z","input_tokens":100,"output_tokens":20}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            child_logs.join("transcript.jsonl"),
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:01:00Z","input_tokens":80,"output_tokens":10}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            outside_logs.join("transcript.jsonl"),
+            r#"{"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:02:00Z","input_tokens":40,"output_tokens":5}"#,
+        )
+        .unwrap();
+
+        let storage = crate::storage::StorageManager::with_dir(root.join("manager")).unwrap();
+        let report = StatsEngine::report_for_home(&storage, &root, None, None).unwrap();
+
+        let manager_proj = report
+            .by_project
+            .iter()
+            .find(|p| p.workspace_name == "antigravity_manager_dev")
+            .expect("antigravity_manager_dev should be recognized as a project");
+        assert_eq!(manager_proj.total_tokens, 210);
+        assert_eq!(manager_proj.conversation_count, 2);
+        assert_eq!(
+            manager_proj.path,
+            "f:/dev/github_projects/Antigravity_manager_dev"
+        );
+        assert!(
+            report
+                .by_project
+                .iter()
+                .all(|p| p.workspace_name != "haxsd-dev-records"),
+            "secondary attached workspace should not swallow primary project"
+        );
+
+        let default_proj = report
+            .by_project
+            .iter()
+            .find(|p| p.workspace_name == "default")
+            .expect("outside-of-project turns should fall back to default");
+        assert_eq!(default_proj.total_tokens, 45);
+        assert_eq!(default_proj.conversation_count, 1);
 
         drop(storage);
         std::fs::remove_dir_all(root).unwrap();
