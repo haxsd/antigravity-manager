@@ -5,6 +5,28 @@
 
 ---
 
+## v1.5.1 (2026-12-21)
+
+### 中文
+
+**Unified 登录 AICode 配额协议适配、存量账号自愈与 2.x 项目统计修复**
+
+- **AICode 配额与套餐协议适配**：在 CloudCode PA 返回 `403` 或缺失订阅等级（如 Unified 个人登录）时，自动回退调用 AICode `GET` 接口（`/v1alpha:fetchLicenses` 与 `/v1alpha/remote:getUserQuotaSummary`）拉取完整套餐等级与双轨配额；精确区分 `403 VALIDATION_REQUIRED` 与永久禁用，避免误判封禁。
+- **本地 Unified 凭据识别与存量账号自愈**：导入本地凭据时区分 Unified 个人登录与企业 GCP 提示，按提示顺序刷新且仅在客户端不匹配时回退；配额刷新与后台轮询自动纠正历史误标为 `antigravity_gcp` / `is_gcp_tos: true` 的个人订阅账号，前端 `getAccountTier` 改为服务端明确等级优先。
+- **账号持久化残留字段清理**：修复 `StorageManager::save_account` 合并写盘时不会移除已置为 `None` 的状态字段（如 `disabled_reason`、`validation_url` 等）的问题，同时完整保留未知扩展字段以兼容主分支元数据。
+- **Antigravity 2.x 项目统计解析与展示修复**：兼容读取 `conversation_summaries` 中的 `project_id` 与 `parent_conversation_id`，结合 `~/.gemini/config/projects` 解析项目名称并支持子会话继承父会话归属，兼容 JSON 数组格式 `workspace_uris`；修复项目统计页下拉框与搜索直接显示内部标识 `__ALL__` 的问题。
+
+### English
+
+**Unified Login AICode Quota Protocol Support, Account State Self-Healing, and 2.x Project Analytics Fixes**
+
+- **AICode Quota & License Fallback**: falls back to AICode `GET` endpoints (`/v1alpha:fetchLicenses` and `/v1alpha/remote:getUserQuotaSummary`) when CloudCode PA returns `403` or omits tier info (such as Unified consumer sign-in), restoring full tier and dual-pool quota data; distinguishes `403 VALIDATION_REQUIRED` from permanent account disablement.
+- **Local Unified Credential Hints & Account Self-Healing**: differentiates Unified consumer sign-in from enterprise GCP hints during local credential import, refreshing in hint order and falling back only on client mismatch; quota refresh and background polling automatically heal legacy consumer accounts mislabeled as `antigravity_gcp` / `is_gcp_tos: true`, and `getAccountTier` prioritizes explicit server tiers over client heuristics.
+- **Persisted Stale Field Cleanup**: fixed `StorageManager::save_account` so state fields cleared to `None` (such as `disabled_reason` and `validation_url`) are removed on merge-write while preserving unknown extension fields.
+- **Antigravity 2.x Project Analytics & Label Fixes**: reads `project_id` and `parent_conversation_id` from `conversation_summaries`, resolves project names via `~/.gemini/config/projects` with parent-conversation inheritance and JSON-array `workspace_uris` support; fixed `__ALL__` showing as a raw internal token in the Project Analytics selector and search.
+
+---
+
 ## v1.5.0 (2026-12-18)
 
 ### 中文
