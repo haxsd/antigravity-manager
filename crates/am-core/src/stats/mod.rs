@@ -2062,23 +2062,20 @@ mod tests {
 
     #[test]
     fn extract_workspace_uses_primary_uri_from_json_array() {
-        let uris = r#"["file:///f%3A/dev/github_projects/Antigravity_manager_dev","file:///f%3A/dev/github_projects/haxsd-dev-records"]"#;
-        assert_eq!(
-            StatsEngine::extract_workspace_name(uris),
-            "Antigravity_manager_dev"
-        );
+        let uris = r#"["file:///c%3A/workspace/demo_project","file:///c%3A/workspace/notes_repo"]"#;
+        assert_eq!(StatsEngine::extract_workspace_name(uris), "demo_project");
         assert_eq!(
             StatsEngine::extract_workspace_path(uris),
-            "f:/dev/github_projects/Antigravity_manager_dev"
+            "c:/workspace/demo_project"
         );
 
         assert_eq!(
-            StatsEngine::extract_workspace_name(r#"["file:///Users/alice/dev/memweave_dev"]"#),
-            "memweave_dev"
+            StatsEngine::extract_workspace_name(r#"["file:///Users/alice/dev/sample_app"]"#),
+            "sample_app"
         );
         assert_eq!(
-            StatsEngine::extract_workspace_path(r#"["file:///Users/alice/dev/memweave_dev"]"#),
-            "~/dev/memweave_dev"
+            StatsEngine::extract_workspace_path(r#"["file:///Users/alice/dev/sample_app"]"#),
+            "~/dev/sample_app"
         );
         assert_eq!(StatsEngine::extract_workspace_name(""), "");
         assert_eq!(StatsEngine::extract_workspace_path(""), "");
@@ -2091,15 +2088,15 @@ mod tests {
         let projects_dir = root.join(".gemini/config/projects");
         std::fs::create_dir_all(&projects_dir).unwrap();
         std::fs::write(
-            projects_dir.join("590e36e2-ffe9-4e8f-b5cd-254fbd1513e0.json"),
+            projects_dir.join("11111111-2222-3333-4444-555555555555.json"),
             serde_json::json!({
-                "id": "590e36e2-ffe9-4e8f-b5cd-254fbd1513e0",
-                "name": "antigravity_manager_dev",
+                "id": "11111111-2222-3333-4444-555555555555",
+                "name": "demo_project",
                 "projectResources": {
                     "resources": [
                         {
                             "gitFolder": {
-                                "folderUri": "file:///f%3A/dev/github_projects/Antigravity_manager_dev"
+                                "folderUri": "file:///c%3A/workspace/demo_project"
                             }
                         }
                     ]
@@ -2147,10 +2144,10 @@ mod tests {
                 2_i64,
                 "2026-12-21 06:07:58+00:00",
                 "2026-12-21 06:00:00+00:00",
-                r#"["file:///f%3A/dev/github_projects/Antigravity_manager_dev","file:///f%3A/dev/github_projects/haxsd-dev-records"]"#,
+                r#"["file:///c%3A/workspace/demo_project","file:///c%3A/workspace/notes_repo"]"#,
                 0_i64,
                 "CASCADE_RUN_STATUS_RUNNING",
-                "590e36e2-ffe9-4e8f-b5cd-254fbd1513e0",
+                "11111111-2222-3333-4444-555555555555",
                 ""
             ],
         )
@@ -2223,19 +2220,16 @@ mod tests {
         let manager_proj = report
             .by_project
             .iter()
-            .find(|p| p.workspace_name == "antigravity_manager_dev")
-            .expect("antigravity_manager_dev should be recognized as a project");
+            .find(|p| p.workspace_name == "demo_project")
+            .expect("demo_project should be recognized as a project");
         assert_eq!(manager_proj.total_tokens, 210);
         assert_eq!(manager_proj.conversation_count, 2);
-        assert_eq!(
-            manager_proj.path,
-            "f:/dev/github_projects/Antigravity_manager_dev"
-        );
+        assert_eq!(manager_proj.path, "c:/workspace/demo_project");
         assert!(
             report
                 .by_project
                 .iter()
-                .all(|p| p.workspace_name != "haxsd-dev-records"),
+                .all(|p| p.workspace_name != "notes_repo"),
             "secondary attached workspace should not swallow primary project"
         );
 

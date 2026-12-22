@@ -112,7 +112,7 @@ fn req(method: Method, uri: &str) -> axum::http::request::Builder {
 
 #[test]
 fn workspace_root_rejects_only_os_roots() {
-    // 普通含 dev / bin 字样的目录必须放行（历史 Bug 会误杀 F:\dev\...）
+    // 普通含 dev / bin 字样的目录必须放行（历史 Bug 会误杀 <drive>:\dev\...）
     let parent = tempfile::tempdir().unwrap();
     let normal = parent.path().join("dev").join("bin");
     std::fs::create_dir_all(&normal).unwrap();

@@ -2,7 +2,7 @@
 
 本仓库是 Antigravity Manager 的**仅客户端**分叉：只支持 Antigravity 桌面客户端（Classic App），**不支持** IDE、ACP 插件、CLI（`agy`）。来源与许可见 [UPSTREAM.md](UPSTREAM.md)，许可证为 CC BY-NC-SA 4.0（见 [LICENSE](LICENSE)），不得改动许可条款。
 
-> 当前阶段：宿主裁剪（T2–T8）已完成。如需在已删除的宿主编译分支上追加功能，先与本文件的目标状态对齐。
+> 当前阶段：宿主裁剪已完成。如需在已删除的宿主编译分支上追加功能，先与本文件的目标状态对齐。
 
 ## 架构（Rust workspace）
 
@@ -55,3 +55,11 @@ cargo build --release -p am-gui
 - 稳定版本打在 `main`；tag 形如 `v1.2.3`，与 `CHANGELOG.md` 标题逐字符一致。
 - 推送仅针对远程 `mine`（本仓库），**不要 push 到上游 `origin`**。
 - 更新清单 `latest.json` 由 release workflow 产出，供客户端检查更新使用。
+
+## 仓库边界：内部资料不进公开仓库
+
+本仓库对陌生人可见，只放产品代码与用户/贡献者需要的内容。**内部资料**——交接说明、内部方案与计划、审查/审计记录、含本机路径或真实账号数据的笔记——一律写进私有记录仓库 `haxsd/haxsd-dev-records` 的 `antigravity-manager/` 分区。
+
+公开仓库不得出现以下路径：`HANDOFF.md`、`BRANCH_ISOLATION.md`、`docs/plans/**`、`docs/superpowers/**`、`docs/quality-review-*`、`docs/history/**`、`docs/reviews/**`、`docs/validation/**`、`archive/legacy/**`。CI 的 `records-guard` 任务会拦下它们。
+
+提交信息里也不要写内部细节（账号、机器路径、真实用量数字），这些写进记录仓库。收尾检查：在记录仓库运行 `sync-records.ps1`（扫描已登记的公开仓库当前树与自有远端历史）。

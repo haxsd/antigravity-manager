@@ -59,7 +59,7 @@ pub enum PathError {
     WriteDenied(String),
 }
 
-/// 系统核心目录（仅对比工作区路径的首个层级，避免误杀 `F:\dev\...` 这类普通目录）
+/// 系统核心目录（仅对比工作区路径的首个层级，避免误杀 `<drive>:\dev\...` 这类普通目录）
 #[cfg(windows)]
 const OS_PROTECTED_ROOTS: &[&str] = &[
     "windows",
