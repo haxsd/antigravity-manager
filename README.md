@@ -62,7 +62,7 @@
 ### 远程桥接（3 步连上网页端 AI）
 
 1. **桥接 → ① 选择文件夹**：选定允许 AI 访问的项目或文档目录，权限保持 **标准读写（推荐）**。
-2. **② 启动并复制地址**：点 **一键启动桥接服务**（按提示开启 Tailscale Funnel 或在高级设置填自有 HTTPS 域名），然后点 **复制地址** 拿到 `https://<域名>/mcp`。
+2. **② 启动并复制地址**：点 **一键启动桥接服务**（支持按需启用官方 `cloudflared` 零配置临时 HTTPS 隧道，也可开启 Tailscale Funnel 或在高级设置填自有 HTTPS 域名），然后点 **复制地址** 拿到 `https://<域名>/mcp`。
 3. **③ 生成并复制配对码**：点 **生成并复制配对码**，在 Gemini / Claude 网页端添加自定义 MCP 地址并粘贴配对码批准授权。
 
 👉 **[完整桥接操作教程（含公网方案、工具对照表、自测提示词与常见问题）](./docs/BRIDGE_GUIDE_ZH.md)**
@@ -133,7 +133,7 @@ cargo test --release -p am-core -p am-bridge -p am-executor -p am-cli -p am-prox
 | crate | 职责 |
 |---|---|
 | `crates/am-core` | 账号存储、OAuth、配额、切换引擎、配置、本地用量聚合 |
-| `crates/am-bridge` | 远程 MCP 桥接：axum HTTP 服务、OAuth 2.1 授权端、MCP JSON-RPC、三档权限门、目录沙箱、快照与审计、Tailscale Funnel 探测 |
+| `crates/am-bridge` | 远程 MCP 桥接：axum HTTP 服务、OAuth 2.1 授权端、MCP JSON-RPC、三档权限门、目录沙箱、快照与审计、`cloudflared` 临时隧道与 Tailscale Funnel 探测 |
 | `crates/am-executor` | 高安全自定义执行模型（Executor-Only BYOM）本地回环网关：三协议适配、`/models` 发现、内存 `ReplayCache` 与 5 道隔离边界 |
 | `crates/am-cli` | `am` 管理命令行（作为 sidecar 随包发布） |
 | `crates/am-gui` | Tauri v2 壳（`src-tauri/`）+ React 18 前端（`ui/`） |

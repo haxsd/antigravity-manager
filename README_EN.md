@@ -62,7 +62,7 @@ Accounts and settings live in `~/.antigravity_tools` and survive upgrades. Signe
 ### Remote Bridge (3 Steps to Connect Web AI)
 
 1. **Bridge → ① Choose Folder**: pick a project or document directory and keep **Standard read-write** (recommended).
-2. **② Start & Copy Endpoint**: click **Start bridge service** (enable Tailscale Funnel or enter a custom HTTPS domain in Advanced settings), then click **Copy address** to get `https://<domain>/mcp`.
+2. **② Start & Copy Endpoint**: click **Start bridge service** (supports on-demand zero-config official `cloudflared` quick HTTPS tunnels, or Tailscale Funnel / custom HTTPS domains in Advanced settings), then click **Copy address** to get `https://<domain>/mcp`.
 3. **③ Generate Pairing Code**: click **Generate & copy pairing code**, add the MCP endpoint in Gemini / Claude on the web, and paste the code to approve.
 
 👉 **[Full Bridge Guide (tunnel options, tool reference, self-test prompts & FAQ)](./docs/BRIDGE_GUIDE.md)**
@@ -133,7 +133,7 @@ cargo test --release -p am-core -p am-bridge -p am-executor -p am-cli -p am-prox
 | Crate | Responsibility |
 |---|---|
 | `crates/am-core` | account storage, OAuth, quota, switch engine, config, local usage aggregation |
-| `crates/am-bridge` | remote MCP bridge: axum HTTP server, OAuth 2.1 endpoints, MCP JSON-RPC, profile gates, sandbox, checkpoints & audit, Tailscale Funnel detection |
+| `crates/am-bridge` | remote MCP bridge: axum HTTP server, OAuth 2.1 endpoints, MCP JSON-RPC, profile gates, sandbox, checkpoints & audit, managed `cloudflared` quick tunnel & Tailscale Funnel detection |
 | `crates/am-executor` | high-security Executor-Only BYOM loopback gateway: three-protocol adapter, `/models` discovery, in-memory `ReplayCache`, and five isolation boundaries |
 | `crates/am-cli` | `am` CLI (bundled as a Tauri sidecar) |
 | `crates/am-gui` | Tauri v2 shell (`src-tauri/`) + React 18 frontend (`ui/`) |
