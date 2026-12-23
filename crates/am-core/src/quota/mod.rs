@@ -65,6 +65,42 @@ impl QuotaClient {
         .await
     }
 
+    fn extract_load_code_assist_fields(val: &Value) -> (Option<String>, Option<String>) {
+        let pid = val
+            .get("cloudaicompanionProject")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let is_workspace_user = val
+            .get("isWorkspaceUser")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let raw_tier = val
+            .get("paidTier")
+            .and_then(|t| t.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                if is_workspace_user {
+                    Some("ENTERPRISE".to_string())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                val.get("currentTier")
+                    .and_then(|t| t.get("id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            });
+        (pid, raw_tier)
+    }
+
     pub async fn fetch_project_and_tier_with_endpoints(
         &self,
         load_endpoints: &[&str],
@@ -87,23 +123,40 @@ impl QuotaClient {
                 .await
             {
                 if res.status().is_success() {
-                    if let Ok(val) = res.json::<Value>().await {
-                        if resolved_pid.is_none() {
-                            resolved_pid = val
-                                .get("cloudaicompanionProject")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
+                    if let Ok(mut val) = res.json::<Value>().await {
+                        let (mut pid, mut raw_tier) = Self::extract_load_code_assist_fields(&val);
+                        // 无绑定项目的 884 Unified 账号可能返回 GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT 且无 project/tier，
+                        // 携带消费级轨道头重试同一端点一次
+                        if pid.is_none() && raw_tier.is_none() {
+                            if let Ok(retry_res) = self
+                                .client
+                                .post(*endpoint)
+                                .timeout(std::time::Duration::from_secs(15))
+                                .bearer_auth(access_token)
+                                .header(reqwest::header::USER_AGENT, &self.ua)
+                                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                                .header("X-Aicode-Account-Track", "consumer")
+                                .json(&meta)
+                                .send()
+                                .await
+                            {
+                                if retry_res.status().is_success() {
+                                    if let Ok(retry_val) = retry_res.json::<Value>().await {
+                                        let (retry_pid, retry_raw_tier) =
+                                            Self::extract_load_code_assist_fields(&retry_val);
+                                        if retry_pid.is_some() || retry_raw_tier.is_some() {
+                                            val = retry_val;
+                                            pid = retry_pid;
+                                            raw_tier = retry_raw_tier;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        let raw_tier = val
-                            .get("paidTier")
-                            .and_then(|t| t.get("id"))
-                            .and_then(|v| v.as_str())
-                            .or_else(|| {
-                                val.get("currentTier")
-                                    .and_then(|t| t.get("id"))
-                                    .and_then(|v| v.as_str())
-                            })
-                            .map(|s| s.to_string());
+                        let _ = val;
+                        if resolved_pid.is_none() {
+                            resolved_pid = pid;
+                        }
                         if let Some(raw_tier) = raw_tier {
                             let norm_tier = Self::normalize_subscription_tier(&raw_tier);
                             return (resolved_pid, Some(norm_tier), Some(raw_tier));
@@ -178,9 +231,25 @@ impl QuotaClient {
         self.fetch_project_and_tier(access_token).await.0
     }
 
-    /// 将上游 paidTier/currentTier 原始 ID 归一化为 FREE / PRO / ULTRA / ENTERPRISE
+    /// 将上游 paidTier/currentTier 原始 ID 归一化为 FREE / PRO / ULTRA / ENTERPRISE 或智能提取 ws-* 订阅等级
     pub fn normalize_subscription_tier(raw: &str) -> String {
-        let upper = raw.trim().to_ascii_uppercase();
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("ws-") {
+            let cleaned = rest
+                .strip_suffix("-tier")
+                .unwrap_or(rest)
+                .strip_prefix("gemini-")
+                .unwrap_or_else(|| rest.strip_suffix("-tier").unwrap_or(rest))
+                .replace(['-', '_'], " ")
+                .trim()
+                .to_ascii_uppercase();
+            if cleaned.is_empty() {
+                return "ENTERPRISE".to_string();
+            }
+            return cleaned;
+        }
+        let upper = trimmed.to_ascii_uppercase();
         if upper.contains("ULTRA") || upper.contains("HELIUM") {
             "ULTRA".to_string()
         } else if upper.contains("ENTERPRISE") || upper.contains("PAYGO") {
@@ -1244,6 +1313,120 @@ mod tests {
         let seen_paths = seen.lock().unwrap().clone();
         assert!(seen_paths.contains(&"/load".to_string()));
         assert!(seen_paths.contains(&"/licenses".to_string()));
+        handle.abort();
+    }
+
+    #[test]
+    fn normalize_subscription_tier_handles_workspace_team_tiers() {
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("ws-gemini-teams-standard-tier"),
+            "TEAMS STANDARD"
+        );
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("ws-gemini-teams-premium-tier"),
+            "TEAMS PREMIUM"
+        );
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("ws-"),
+            "ENTERPRISE"
+        );
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("ENTERPRISE"),
+            "ENTERPRISE"
+        );
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("g1-pro-tier"),
+            "PRO"
+        );
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier("g1-ultra-tier"),
+            "ULTRA"
+        );
+    }
+
+    #[test]
+    fn extract_load_code_assist_fields_honors_is_workspace_user() {
+        let val = serde_json::json!({
+            "cloudaicompanionProject": "corp-ws-proj",
+            "isWorkspaceUser": true,
+            "currentTier": { "id": "gsuite-tier" }
+        });
+        let (pid, raw_tier) = QuotaClient::extract_load_code_assist_fields(&val);
+        assert_eq!(pid.as_deref(), Some("corp-ws-proj"));
+        assert_eq!(raw_tier.as_deref(), Some("ENTERPRISE"));
+        assert_eq!(
+            QuotaClient::normalize_subscription_tier(raw_tier.as_deref().unwrap()),
+            "ENTERPRISE"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_project_and_tier_retries_with_consumer_track_for_unbound_884() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind listener");
+        let addr = listener.local_addr().unwrap();
+        let seen_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_headers);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen = Arc::clone(&seen_clone);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let Ok(n) = socket.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let has_consumer_header = req
+                        .to_ascii_lowercase()
+                        .contains("x-aicode-account-track: consumer");
+                    seen.lock().unwrap().push(if has_consumer_header {
+                        "consumer".to_string()
+                    } else {
+                        "plain".to_string()
+                    });
+                    let body = if has_consumer_header {
+                        serde_json::json!({
+                            "cloudaicompanionProject": "aicode-consumers",
+                            "paidTier": { "id": "g1-pro-tier" }
+                        })
+                    } else {
+                        serde_json::json!({
+                            "allowedTiers": [{ "id": "standard-tier" }],
+                            "ineligibleTiers": [{ "reasonCode": "GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT" }]
+                        })
+                    }
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let client = QuotaClient::new();
+        let load_url = format!("http://{}/load", addr);
+        let (pid, norm_tier, raw_tier) = client
+            .fetch_project_and_tier_with_endpoints(&[&load_url], &[], "tok")
+            .await;
+
+        assert_eq!(pid.as_deref(), Some("aicode-consumers"));
+        assert_eq!(norm_tier.as_deref(), Some("PRO"));
+        assert_eq!(raw_tier.as_deref(), Some("g1-pro-tier"));
+        assert_eq!(
+            seen_headers.lock().unwrap().clone(),
+            vec!["plain", "consumer"]
+        );
         handle.abort();
     }
 }

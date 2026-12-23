@@ -66,6 +66,7 @@ pub(super) fn uses_unified_app_keyring(version: &str) -> bool {
     crate::version::compare_version(version, "2.40.0") != std::cmp::Ordering::Less
 }
 
+#[cfg(test)]
 pub(super) fn requires_unified_app_keyring(
     version: Option<&str>,
     marker_exists: bool,
@@ -78,6 +79,44 @@ pub(super) fn requires_unified_app_keyring(
         return false;
     }
     version.map(uses_unified_app_keyring).unwrap_or(true)
+}
+
+pub(super) fn is_unified_key(key: &str) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    k == crate::auth::BUILTIN_GCP_CLIENT_KEY
+        || k == crate::auth::BUILTIN_UNIFIED_CLIENT_KEY
+        || k.contains("unified")
+        || k.contains("gcp")
+        || k.contains("vertex")
+}
+
+pub fn is_unified_compatible_account(account: &crate::types::Account) -> bool {
+    account.token.is_unified_compatible()
+}
+
+fn effective_unified_channel(
+    account: &crate::types::Account,
+) -> Option<&crate::types::ChannelTokenInfo> {
+    let primary_key = account
+        .token
+        .oauth_client_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| k.to_ascii_lowercase());
+    if primary_key.as_deref().is_some_and(is_unified_key) {
+        return None;
+    }
+    let channels = account.token.channel_tokens.as_ref()?;
+    channels
+        .get(crate::auth::BUILTIN_UNIFIED_CLIENT_KEY)
+        .or_else(|| channels.get(crate::auth::BUILTIN_GCP_CLIENT_KEY))
+        .or_else(|| {
+            channels
+                .iter()
+                .find(|(k, _)| is_unified_key(k))
+                .map(|(_, v)| v)
+        })
 }
 
 pub(super) fn unified_app_payload(raw: &str, account: &crate::types::Account) -> Result<String> {
@@ -97,9 +136,10 @@ pub(super) fn unified_app_payload(raw: &str, account: &crate::types::Account) ->
         .get_mut("token")
         .and_then(|v| v.as_object_mut())
         .context("Unified credential has no token object")?;
-    let raw_expiry = account
-        .token
-        .expiry_timestamp
+    let effective_channel = effective_unified_channel(account);
+    let raw_expiry = effective_channel
+        .and_then(|c| c.expiry_timestamp)
+        .or(account.token.expiry_timestamp)
         .unwrap_or_else(|| chrono::Utc::now().timestamp() + 3600);
     let expiry = if raw_expiry > 10_000_000_000 {
         raw_expiry / 1000
@@ -109,22 +149,22 @@ pub(super) fn unified_app_payload(raw: &str, account: &crate::types::Account) ->
     let expiry = chrono::DateTime::from_timestamp(expiry, 0)
         .context("Invalid token expiry")?
         .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    token.insert(
-        "access_token".into(),
-        account.token.access_token.clone().into(),
-    );
-    token.insert(
-        "refresh_token".into(),
-        account.token.refresh_token.clone().into(),
-    );
+    let access_token = effective_channel
+        .map(|c| c.access_token.as_str())
+        .unwrap_or(account.token.access_token.as_str());
+    let refresh_token = effective_channel
+        .map(|c| c.refresh_token.as_str())
+        .unwrap_or(account.token.refresh_token.as_str());
+    let id_token = effective_channel
+        .and_then(|c| c.id_token.as_deref())
+        .or(account.token.id_token.as_deref());
+    token.insert("access_token".into(), access_token.into());
+    token.insert("refresh_token".into(), refresh_token.into());
     token.insert("token_type".into(), "Bearer".into());
     token.insert("expiry".into(), expiry.into());
     token.insert("expires_in".into(), 3599.into());
     object.insert("id_token_email".into(), account.email.clone().into());
-    object.insert(
-        "id_token".into(),
-        serde_json::to_value(&account.token.id_token)?,
-    );
+    object.insert("id_token".into(), serde_json::to_value(id_token)?);
     let json = serde_json::to_string(&value)?;
     Ok(if encoded {
         format!("go-keyring-base64:{}", STANDARD.encode(json))
@@ -184,12 +224,35 @@ where
     F: Fn() -> Result<Option<String>>,
     W: Fn(&str) -> Result<()>,
 {
-    // Preserve client-owned metadata; never replace an unknown unified format or create one by guesswork.
-    let Some(old) = read()? else {
-        if marker_exists {
-            anyhow::bail!("Antigravity antigravity-unified-session marker is present but its unified Keychain credential is unavailable; please sign in once in Antigravity App to rebuild unified credentials");
+    if marker_exists && !is_unified_compatible_account(account) {
+        tracing::warn!(
+            "Account {} uses legacy personal OAuth channel; Antigravity 2.40+ may sign out after ~1h on unauthorized_client refresh; re-authorize via Unified OAuth",
+            account.email
+        );
+    }
+    let old = match read()? {
+        Some(existing) => existing,
+        None => {
+            if !marker_exists {
+                return Ok(());
+            }
+            let template = serde_json::json!({
+                "auth_method": "consumer",
+                "unified": true,
+                "id_token_email": account.email,
+                "token": {}
+            })
+            .to_string();
+            #[cfg(target_os = "macos")]
+            {
+                use base64::{engine::general_purpose::STANDARD, Engine as _};
+                format!("go-keyring-base64:{}", STANDARD.encode(template))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                template
+            }
         }
-        return Ok(());
     };
     let updated =
         unified_app_payload(&old, account).context("Unsupported unified credential format")?;
@@ -201,27 +264,99 @@ where
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(super) mod unified_linux_args {
+    // Do not conflate the legacy CLI item with the Unified desktop item.
+    pub(crate) const ATTRIBUTES: [&str; 4] =
+        ["service", "gemini", "username", "antigravity-unified"];
+    // Align with legacy #3418: login collection is preferred and read first.
+    pub(crate) const LOGIN_COLLECTION: &str = "/org/freedesktop/secrets/collection/login";
+
+    pub(crate) fn store_args(collection: Option<&str>) -> Vec<String> {
+        let mut args = vec!["store".to_string()];
+        if let Some(col) = collection {
+            args.push(format!("--collection={}", col));
+            args.push("--label=Password for 'antigravity-unified' on 'gemini'".to_string());
+        } else {
+            args.push("--label=Antigravity Unified".to_string());
+        }
+        args.extend(ATTRIBUTES.iter().map(|s| (*s).to_string()));
+        args
+    }
+
+    pub(crate) fn lookup_args(collection: Option<&str>) -> Vec<String> {
+        let mut args = vec!["lookup".to_string()];
+        if let Some(col) = collection {
+            args.push(format!("--collection={}", col));
+        }
+        args.extend(ATTRIBUTES.iter().map(|s| (*s).to_string()));
+        args
+    }
+
+    pub(crate) fn lookup_with_fallback<F>(mut read_collection: F) -> Result<Option<String>, String>
+    where
+        F: FnMut(Option<&str>) -> Result<Option<String>, String>,
+    {
+        match read_collection(Some(LOGIN_COLLECTION)) {
+            Ok(Some(val)) => Ok(Some(val)),
+            Ok(None) => read_collection(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn store_with_fallback<F>(
+        value: &str,
+        mut write_collection: F,
+    ) -> Result<Option<String>, String>
+    where
+        F: FnMut(Option<&str>, &str) -> Result<(), String>,
+    {
+        let login_res = write_collection(Some(LOGIN_COLLECTION), value);
+        let default_res = write_collection(None, value);
+        match (login_res, default_res) {
+            (Err(err), Err(_)) => Err(err),
+            (Err(warn), Ok(())) => Ok(Some(warn)),
+            (Ok(()), _) => Ok(None),
+        }
+    }
+}
+
 impl SwitchEngine {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn sync_unified_app_keyring(account: &crate::types::Account) -> Result<()> {
         let marker = dirs::home_dir()
             .map(|home| home.join(".gemini/antigravity-unified-session").exists())
             .unwrap_or(false);
-        let version = if marker {
-            match crate::version::get_antigravity_version() {
-                Ok(version) => Some(version.short_version),
-                Err(error) => {
+        let version = match crate::version::get_antigravity_version() {
+            Ok(version) => Some(version.short_version),
+            Err(error) => {
+                if marker {
                     tracing::warn!(
-                        "Cannot determine Antigravity version while antigravity-unified-session marker exists; refusing an unverified legacy fallback: {}",
+                        "Cannot determine Antigravity version while antigravity-unified-session marker exists; falling back to marker state: {}",
                         error
                     );
-                    None
+                }
+                None
+            }
+        };
+        let requires_unified = version
+            .as_deref()
+            .map(uses_unified_app_keyring)
+            .unwrap_or(marker);
+        if requires_unified {
+            if let Some(home) = dirs::home_dir() {
+                let marker_path = home.join(".gemini/antigravity-unified-session");
+                if !marker_path.exists() {
+                    if let Some(parent) = marker_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(false)
+                        .open(&marker_path);
                 }
             }
-        } else {
-            None
-        };
-        let requires_unified = requires_unified_app_keyring(version.as_deref(), marker, false);
+        }
         #[cfg(target_os = "macos")]
         {
             Self::sync_unified_app_keyring_in(account, requires_unified, false, None)
@@ -230,6 +365,122 @@ impl SwitchEngine {
         {
             Self::sync_unified_app_keyring_windows(account, requires_unified)
         }
+        #[cfg(target_os = "linux")]
+        {
+            Self::sync_unified_app_keyring_linux(account, requires_unified)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (account, requires_unified);
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_secret_tool(
+        args: &[String],
+        stdin_bytes: Option<&[u8]>,
+    ) -> Result<std::process::Output> {
+        use std::io::Write;
+        use std::sync::mpsc;
+        let mut cmd = std::process::Command::new("secret-tool");
+        cmd.args(args)
+            .stdin(if stdin_bytes.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().context("Failed to spawn secret-tool")?;
+        if let Some(bytes) = stdin_bytes {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(bytes);
+            }
+        }
+        let child_pid = child.id();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(e)) => Err(e.into()),
+            Err(_) => {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &child_pid.to_string()])
+                    .output();
+                anyhow::bail!("secret-tool timed out after 10s (D-Bus unreachable)")
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_unified_app_keyring_linux(account: &crate::types::Account, marker: bool) -> Result<()> {
+        use unified_linux_args::{
+            lookup_args, lookup_with_fallback, store_args, store_with_fallback, LOGIN_COLLECTION,
+        };
+
+        let read_one = |collection: Option<&str>| -> std::result::Result<Option<String>, String> {
+            let args = lookup_args(collection);
+            let output = Self::run_secret_tool(&args, None).map_err(|e| e.to_string())?;
+            if output.status.success() {
+                let raw = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+                let trimmed = raw.trim_end_matches(['\r', '\n']).to_string();
+                return Ok(Some(trimmed));
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if output.status.code() == Some(1) && stderr.is_empty() {
+                return Ok(None);
+            }
+            Err(if stderr.is_empty() {
+                format!(
+                    "secret-tool lookup failed with status {:?}",
+                    output.status.code()
+                )
+            } else {
+                stderr
+            })
+        };
+
+        let read = || -> Result<Option<String>> {
+            lookup_with_fallback(read_one).map_err(|e| anyhow::anyhow!(e))
+        };
+
+        let write_one =
+            |collection: Option<&str>, value: &str| -> std::result::Result<(), String> {
+                let args = store_args(collection);
+                let output = Self::run_secret_tool(&args, Some(value.as_bytes()))
+                    .map_err(|e| e.to_string())?;
+                if output.status.success() {
+                    Ok(())
+                } else {
+                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    Err(if stderr.is_empty() {
+                        format!(
+                            "secret-tool store failed with status {:?}",
+                            output.status.code()
+                        )
+                    } else {
+                        stderr
+                    })
+                }
+            };
+
+        let write = |value: &str| -> Result<()> {
+            let login_warning =
+                store_with_fallback(value, write_one).map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(warn) = login_warning {
+                tracing::warn!(
+                    "[Keyring] Linux login collection write notice ({}): {}",
+                    LOGIN_COLLECTION,
+                    warn
+                );
+            }
+            Ok(())
+        };
+
+        sync_unified_with(account, marker, false, read, write)
     }
 
     #[cfg(target_os = "windows")]
@@ -660,9 +911,11 @@ impl SwitchEngine {
             let _ = fs::create_dir_all(gemini_dir);
         }
 
-        let raw_expiry = account
-            .token
-            .expiry_timestamp
+        let effective_channel = effective_unified_channel(account);
+        let is_unified = is_unified_compatible_account(account);
+        let raw_expiry = effective_channel
+            .and_then(|c| c.expiry_timestamp)
+            .or(account.token.expiry_timestamp)
             .unwrap_or_else(|| chrono::Utc::now().timestamp() + 3600);
         let expiry_secs = if raw_expiry > 10_000_000_000 {
             raw_expiry / 1000
@@ -673,19 +926,34 @@ impl SwitchEngine {
             chrono::DateTime::from_timestamp(expiry_secs, 0).unwrap_or_else(|| chrono::Utc::now());
         let expiry_str = expiry_datetime.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
 
+        let access_token = effective_channel
+            .map(|c| c.access_token.as_str())
+            .unwrap_or(account.token.access_token.as_str());
+        let refresh_token = effective_channel
+            .map(|c| c.refresh_token.as_str())
+            .unwrap_or(account.token.refresh_token.as_str());
+        let id_token = effective_channel
+            .and_then(|c| c.id_token.as_deref())
+            .or(account.token.id_token.as_deref());
+
         // 1. jetski-standalone-oauth-token (经典版与 IDE 语言服务独立降级回退)
-        let jetski_payload = serde_json::json!({
+        let mut jetski_payload = serde_json::json!({
             "token": {
-                "access_token": account.token.access_token,
+                "access_token": access_token,
                 "token_type": "Bearer",
-                "refresh_token": account.token.refresh_token,
+                "refresh_token": refresh_token,
                 "expiry": expiry_str,
                 "expires_in": 3599
             },
             "auth_method": "consumer",
             "id_token_email": account.email,
-            "id_token": account.token.id_token
+            "id_token": id_token
         });
+        if is_unified {
+            if let Some(obj) = jetski_payload.as_object_mut() {
+                obj.insert("unified".to_string(), serde_json::Value::Bool(true));
+            }
+        }
         // 经典版与 IDE 语言服务独立降级回退
         let standalone_token_path = gemini_dir.join("jetski-standalone-oauth-token");
         let _ = crate::storage::atomic_write_secure(
@@ -899,33 +1167,57 @@ impl SwitchEngine {
         {
             use std::sync::mpsc;
 
-            let child = std::process::Command::new("secret-tool")
-                .args(["lookup", "service", service, "username", account])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()?;
-
-            let child_pid = child.id();
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(child.wait_with_output());
-            });
-
-            match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(output)) if output.status.success() => {
-                    let raw = String::from_utf8_lossy(&output.stdout);
-                    return Self::parse_credential_metadata(&raw);
+            let lookup_raw = |collection: Option<&str>| -> Option<std::result::Result<String, ()>> {
+                let mut args = vec!["lookup".to_string()];
+                if let Some(col) = collection {
+                    args.push(format!("--collection={}", col));
                 }
-                Ok(_) => return None,
-                Err(_) => {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-9", &child_pid.to_string()])
-                        .output();
-                    return None;
+                args.extend([
+                    "service".to_string(),
+                    service.to_string(),
+                    "username".to_string(),
+                    account.to_string(),
+                ]);
+                let mut cmd = std::process::Command::new("secret-tool");
+                cmd.args(&args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                let child = cmd.spawn().ok()?;
+                let child_pid = child.id();
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(child.wait_with_output());
+                });
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Ok(output)) if output.status.success() => {
+                        Some(Ok(String::from_utf8_lossy(&output.stdout).into_owned()))
+                    }
+                    Ok(Ok(output)) if output.status.code() == Some(1) => {
+                        let _ = output;
+                        None
+                    }
+                    Ok(Ok(_)) => Some(Err(())),
+                    Ok(Err(_)) => Some(Err(())),
+                    Err(_) => {
+                        let _ = std::process::Command::new("kill")
+                            .args(["-9", &child_pid.to_string()])
+                            .output();
+                        Some(Err(()))
+                    }
+                }
+            };
+
+            match lookup_raw(Some(unified_linux_args::LOGIN_COLLECTION)) {
+                Some(Ok(raw)) => return Self::parse_credential_metadata(&raw),
+                Some(Err(())) => return None,
+                None => {
+                    if let Some(raw) = lookup_raw(None).and_then(|res| res.ok()) {
+                        return Self::parse_credential_metadata(&raw);
+                    }
                 }
             }
+            return None;
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

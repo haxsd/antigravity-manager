@@ -31,6 +31,9 @@ export function getAccountTier(account: {
   if (rawTier?.includes('enterprise') || rawTier?.startsWith('gcp_')) {
     return 'ENTERPRISE';
   }
+  if (rawTier?.includes('teams') || quotaRawTier.startsWith('ws-')) {
+    return 'ENTERPRISE';
+  }
   if (rawTier?.includes('ultra') || rawTier?.includes('helium')) return 'ULTRA';
   if (hasPlus) return 'PLUS';
   if (
@@ -56,6 +59,48 @@ export function tierSortWeight(tier: string): number {
   if (t === 'PRO') return 2;
   if (t === 'PLUS') return 1.5;
   return 1;
+}
+
+export type AccountChannelStatus = 'dual' | 'unified' | 'legacy' | 'enterprise';
+
+/**
+ * 基于脱敏 token 元数据判定账号的 OAuth 通道形态（绝不接触明文凭据）：
+ * - enterprise: 企业 / GCP 客户端
+ * - dual: 同邮箱同时具备新旧双通道（含 Unified 兼容通道）
+ * - unified: Unified(884) 通道（适配 2.40+）
+ * - legacy: 仅旧版 10710 个人通道（2.40+ 约 1h 可能退登，可引导补授权）
+ */
+export function getAccountChannelStatus(account: {
+  token?: {
+    is_gcp_tos?: boolean;
+    oauth_client_key?: string;
+    channel_keys?: string[];
+    unified_compatible?: boolean;
+  } | null;
+}): AccountChannelStatus {
+  const clientKey = (account.token?.oauth_client_key || '').trim().toLowerCase();
+  const keys = (account.token?.channel_keys || [])
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  const allKeys = Array.from(new Set([clientKey, ...keys].filter(Boolean)));
+  const isUnifiedKey = (k: string) =>
+    k === 'antigravity_unified' ||
+    k === 'antigravity_gcp' ||
+    k.includes('unified') ||
+    k.includes('gcp') ||
+    k.includes('vertex');
+  const hasUnified = allKeys.some(isUnifiedKey) || Boolean(account.token?.unified_compatible);
+  const hasLegacy = allKeys.some((k) => k === 'antigravity' || k === 'antigravity_enterprise');
+  const isEnterprise =
+    account.token?.is_gcp_tos !== false &&
+    (clientKey === 'antigravity_gcp' ||
+      clientKey.includes('gcp') ||
+      clientKey.includes('vertex'));
+
+  if (isEnterprise) return 'enterprise';
+  if (hasUnified && hasLegacy) return 'dual';
+  if (hasUnified) return 'unified';
+  return 'legacy';
 }
 
 /** 验证锁是否仍在有效窗口内；0 / 缺失表示无明确截止时间。 */

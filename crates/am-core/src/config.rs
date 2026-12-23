@@ -154,6 +154,9 @@ pub struct BridgeConfig {
     /// 手动指定公网基地址（如自有反向代理域名），留空则自动探测
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_url_override: Option<String>,
+    /// 桥接运行且存在公网入口时，后台定期探测公网 /health 并在连续失败后自动重拉受管隧道
+    #[serde(default = "default_true")]
+    pub health_watch_enabled: bool,
 }
 
 impl Default for BridgeConfig {
@@ -167,6 +170,7 @@ impl Default for BridgeConfig {
             auto_start_with_app: true,
             auto_tunnel_funnel: false,
             public_url_override: None,
+            health_watch_enabled: true,
         }
     }
 }
@@ -390,6 +394,9 @@ pub struct AppConfig {
     pub executor: ExecutorConfig,
     #[serde(default)]
     pub update: UpdateConfig,
+    /// 显式配置的 Antigravity 客户端启动参数（重启切号时透传给客户端，按 flag 覆盖自动继承参数）
+    #[serde(default)]
+    pub launch_args: Vec<String>,
     /// 保留旧版 / 其他工具写入的未知顶层字段，避免保存设置时静默丢失
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -525,5 +532,23 @@ mod tests {
         let serialized = serde_json::to_string(&cfg).unwrap();
         let roundtrip: AppConfig = serde_json::from_str(&serialized).unwrap();
         assert_eq!(roundtrip.executor, cfg.executor);
+    }
+
+    #[test]
+    fn launch_args_default_empty_and_roundtrip() {
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"quota_polling":{"enabled":false}}"#).unwrap();
+        assert!(legacy.launch_args.is_empty());
+
+        let cfg = AppConfig {
+            launch_args: vec![
+                "--remote-debugging-port=9222".to_string(),
+                "--lang=en".to_string(),
+            ],
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&cfg).unwrap();
+        let restored: AppConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(restored.launch_args, cfg.launch_args);
     }
 }

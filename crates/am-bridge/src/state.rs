@@ -9,10 +9,16 @@ use am_core::config::BridgeConfig;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
+use std::time::Duration;
+
 use crate::checkpoint::{CheckpointDiff, CheckpointStore, CheckpointSummary};
 use crate::security::SecurityProfile;
 use crate::store::{AuditEntry, BridgeStore, OAuthGrant, PairingCodeRecord};
 use crate::tools::{self, ToolContext};
+use crate::tunnel::{
+    PublicProbeResult, QuickTunnelHandle, QuickTunnelStatus, StartQuickTunnelResult,
+    TunnelHealthSnapshot, TunnelProvider,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeError {
@@ -63,6 +69,148 @@ pub struct BridgeStatus {
     pub error: Option<String>,
     /// 配置版本号：每次成功应用配置后递增，供前端判断运行时/磁盘是否同步
     pub config_version: u64,
+    /// 当前生效的公网入口通道：none / tailscale_funnel / cloudflared_quick / manual_override
+    pub tunnel_provider: String,
+    /// 后台 /health 探活与自动重连快照
+    pub tunnel_health: TunnelHealthSnapshot,
+    /// 零配置 cloudflared 临时隧道状态
+    pub quick_tunnel: QuickTunnelStatus,
+}
+
+pub const HEALTH_PROBE_INTERVAL_SECS: u64 = 45;
+pub const HEALTH_DEGRADED_RETRY_SECS: u64 = 10;
+pub const HEALTH_IDLE_CHECK_SECS: u64 = 15;
+pub const HEALTH_RECONNECT_FAILURE_THRESHOLD: u32 = 3;
+pub const RECONNECT_BACKOFF_SECS: &[u64] = &[60, 180, 300];
+pub const QUICK_TUNNEL_STARTUP_GRACE_SECS: i64 = 90;
+pub const FUNNEL_STARTUP_GRACE_SECS: i64 = 20;
+
+pub fn startup_grace_secs(provider: TunnelProvider) -> Option<i64> {
+    match provider {
+        TunnelProvider::CloudflaredQuick => Some(QUICK_TUNNEL_STARTUP_GRACE_SECS),
+        TunnelProvider::TailscaleFunnel => Some(FUNNEL_STARTUP_GRACE_SECS),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthWatchOutcome {
+    NoAction,
+    ReconnectTailscale,
+    ReconnectCloudflared,
+}
+
+pub fn reconnect_cooldown_secs(attempts: u32) -> u64 {
+    let idx = (attempts as usize).min(RECONNECT_BACKOFF_SECS.len() - 1);
+    RECONNECT_BACKOFF_SECS[idx]
+}
+
+pub fn apply_probe_result(
+    snapshot: &mut TunnelHealthSnapshot,
+    provider: TunnelProvider,
+    url: &str,
+    result: &PublicProbeResult,
+    now_secs: i64,
+) -> HealthWatchOutcome {
+    snapshot.provider = provider.as_str().to_string();
+    snapshot.public_url = Some(url.to_string());
+    snapshot.last_checked_at = Some(now_secs);
+    if result.reachable {
+        snapshot.state = "healthy".to_string();
+        snapshot.last_ok_at = Some(now_secs);
+        snapshot.latency_ms = result.latency_ms;
+        snapshot.consecutive_failures = 0;
+        snapshot.reconnect_attempts = 0;
+        snapshot.last_error = None;
+        snapshot.activation_url = None;
+        snapshot.grace_until = None;
+        return HealthWatchOutcome::NoAction;
+    }
+    if snapshot.grace_until.is_some_and(|until| now_secs < until) {
+        snapshot.state = "warming".to_string();
+        snapshot.consecutive_failures = 0;
+        snapshot.last_error = None;
+        return HealthWatchOutcome::NoAction;
+    }
+    snapshot.grace_until = None;
+    snapshot.consecutive_failures = snapshot.consecutive_failures.saturating_add(1);
+    snapshot.last_error = Some(match (&result.error, result.status_code) {
+        (Some(err), _) if !err.is_empty() => err.clone(),
+        (_, Some(code)) => format!("HTTP {code}"),
+        _ => "公网探活失败".to_string(),
+    });
+    if snapshot.consecutive_failures < HEALTH_RECONNECT_FAILURE_THRESHOLD {
+        snapshot.state = "degraded".to_string();
+        return HealthWatchOutcome::NoAction;
+    }
+    match provider {
+        TunnelProvider::ManualOverride | TunnelProvider::None => {
+            snapshot.state = "offline".to_string();
+            HealthWatchOutcome::NoAction
+        }
+        _ => {
+            if snapshot.activation_url.is_some() {
+                snapshot.state = "offline".to_string();
+                return HealthWatchOutcome::NoAction;
+            }
+            if let Some(last) = snapshot.last_reconnect_at {
+                let cooldown = reconnect_cooldown_secs(snapshot.reconnect_attempts) as i64;
+                if now_secs.saturating_sub(last) < cooldown {
+                    snapshot.state = "offline".to_string();
+                    return HealthWatchOutcome::NoAction;
+                }
+            }
+            snapshot.state = "reconnecting".to_string();
+            match provider {
+                TunnelProvider::TailscaleFunnel => HealthWatchOutcome::ReconnectTailscale,
+                TunnelProvider::CloudflaredQuick => HealthWatchOutcome::ReconnectCloudflared,
+                _ => HealthWatchOutcome::NoAction,
+            }
+        }
+    }
+}
+
+pub fn apply_reconnect_success(
+    snapshot: &mut TunnelHealthSnapshot,
+    provider: TunnelProvider,
+    new_url: Option<String>,
+    now_secs: i64,
+) {
+    snapshot.provider = provider.as_str().to_string();
+    if let Some(url) = new_url {
+        snapshot.public_url = Some(url);
+    }
+    snapshot.consecutive_failures = 0;
+    snapshot.last_reconnect_at = Some(now_secs);
+    snapshot.last_error = None;
+    snapshot.activation_url = None;
+    snapshot.grace_until = startup_grace_secs(provider).map(|s| now_secs.saturating_add(s));
+    snapshot.state = if snapshot.grace_until.is_some() {
+        "warming".to_string()
+    } else {
+        "degraded".to_string()
+    };
+}
+
+pub fn apply_reconnect_activation_required(
+    snapshot: &mut TunnelHealthSnapshot,
+    activation_url: String,
+    message: String,
+    now_secs: i64,
+) {
+    snapshot.state = "offline".to_string();
+    snapshot.activation_url = Some(activation_url);
+    snapshot.last_error = Some(message);
+    snapshot.last_reconnect_at = Some(now_secs);
+    snapshot.grace_until = None;
+}
+
+pub fn apply_reconnect_failure(snapshot: &mut TunnelHealthSnapshot, err: String, now_secs: i64) {
+    snapshot.state = "offline".to_string();
+    snapshot.reconnect_attempts = snapshot.reconnect_attempts.saturating_add(1);
+    snapshot.last_reconnect_at = Some(now_secs);
+    snapshot.last_error = Some(err);
+    snapshot.grace_until = None;
 }
 
 /// 公网基地址解析结果。
@@ -136,6 +284,13 @@ struct BridgeInner {
     /// 启停/配置变更的串行操作锁，避免 stop/start 交错
     op_lock: Arc<tokio::sync::Mutex<()>>,
     config_version: AtomicU64,
+    quick_tunnel: Mutex<Option<QuickTunnelHandle>>,
+    quick_tunnel_downloading: AtomicBool,
+    quick_tunnel_error: RwLock<Option<String>>,
+    active_tunnel_provider: RwLock<TunnelProvider>,
+    tunnel_health: RwLock<TunnelHealthSnapshot>,
+    health_watch_handle: Mutex<Option<JoinHandle<()>>>,
+    tunnel_op_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// 桥接服务管理器（Tauri State 使用）。
@@ -169,6 +324,13 @@ impl BridgeManager {
                 shutting_down: AtomicBool::new(false),
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
                 config_version: AtomicU64::new(0),
+                quick_tunnel: Mutex::new(None),
+                quick_tunnel_downloading: AtomicBool::new(false),
+                quick_tunnel_error: RwLock::new(None),
+                active_tunnel_provider: RwLock::new(TunnelProvider::None),
+                tunnel_health: RwLock::new(TunnelHealthSnapshot::default()),
+                health_watch_handle: Mutex::new(None),
+                tunnel_op_lock: Arc::new(tokio::sync::Mutex::new(())),
             }),
         })
     }
@@ -221,6 +383,691 @@ impl BridgeManager {
             .unwrap_or_else(|e| e.into_inner()) = value;
     }
 
+    fn quick_tunnel_is_alive(&self) -> bool {
+        let mut dead_handle: Option<QuickTunnelHandle> = None;
+        let alive = {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let is_alive = guard.as_mut().map(|h| h.is_alive()).unwrap_or(false);
+            if !is_alive {
+                dead_handle = guard.take();
+            }
+            is_alive
+        };
+        if let Some(dead) = dead_handle {
+            dead.stop_blocking();
+            let mut err = self
+                .inner
+                .quick_tunnel_error
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if err.is_none() {
+                *err = Some("cloudflared 临时隧道进程已退出".to_string());
+            }
+        }
+        alive
+    }
+
+    /// 解析当前实际生效的公网基地址与通道提供方：
+    /// 活跃临时隧道 > 显式自定义域名 > 自动探测缓存（Tailscale Funnel）。
+    pub fn effective_public_base(&self) -> Option<(String, TunnelProvider)> {
+        let was_quick = *self
+            .inner
+            .active_tunnel_provider
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            == TunnelProvider::CloudflaredQuick;
+        let quick_url = if self.quick_tunnel_is_alive() {
+            let guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|h| h.public_url().to_string())
+        } else {
+            None
+        };
+        let result = if let Some(url) = quick_url {
+            Some((url, TunnelProvider::CloudflaredQuick))
+        } else if was_quick {
+            self.cached_public_base()
+                .map(|url| (url, TunnelProvider::CloudflaredQuick))
+        } else if let Some(url) = PublicBaseUrl::from_config(&self.config()).base {
+            Some((url, TunnelProvider::ManualOverride))
+        } else {
+            self.cached_public_base()
+                .map(|url| (url, TunnelProvider::TailscaleFunnel))
+        };
+        let provider = result
+            .as_ref()
+            .map(|(_, p)| *p)
+            .unwrap_or(TunnelProvider::None);
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = provider;
+        result
+    }
+
+    pub fn quick_tunnel_status(&self) -> QuickTunnelStatus {
+        let managed = crate::tunnel::managed_cloudflared_path(&self.inner.base_dir);
+        let found = crate::tunnel::find_cloudflared_bin(&self.inner.base_dir);
+        let mut dead_handle: Option<QuickTunnelHandle> = None;
+        let mut running = false;
+        let mut public_url = None;
+        let mut target_port = None;
+        {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(handle) = guard.as_mut() {
+                if handle.is_alive() {
+                    running = true;
+                    public_url = Some(handle.public_url().to_string());
+                    target_port = Some(handle.target_port());
+                } else {
+                    dead_handle = guard.take();
+                }
+            }
+        }
+        if let Some(dead) = dead_handle {
+            dead.stop_blocking();
+        }
+        QuickTunnelStatus {
+            installed: found.is_some(),
+            managed_bin_path: if managed.is_file() {
+                Some(managed.to_string_lossy().into_owned())
+            } else {
+                None
+            },
+            running,
+            downloading: self.inner.quick_tunnel_downloading.load(Ordering::SeqCst),
+            public_url,
+            target_port,
+            error: self
+                .inner
+                .quick_tunnel_error
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        }
+    }
+
+    fn sync_health_target_from_effective(&self) {
+        let effective = self.effective_public_base();
+        let mut snap = self
+            .inner
+            .tunnel_health
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        match effective {
+            Some((url, provider)) => {
+                if snap.public_url.as_deref() != Some(url.as_str())
+                    || snap.provider != provider.as_str()
+                {
+                    *snap = TunnelHealthSnapshot {
+                        state: "degraded".to_string(),
+                        provider: provider.as_str().to_string(),
+                        public_url: Some(url),
+                        ..Default::default()
+                    };
+                }
+            }
+            None => {
+                if snap.public_url.is_some() || snap.state != "idle" {
+                    *snap = TunnelHealthSnapshot::default();
+                }
+            }
+        }
+    }
+
+    pub fn mark_tailscale_funnel_active(&self, url: Option<String>) {
+        if self.quick_tunnel_is_alive() {
+            return;
+        }
+        self.set_cached_public_base(url.clone());
+        let provider = if url.is_some() {
+            TunnelProvider::TailscaleFunnel
+        } else {
+            TunnelProvider::None
+        };
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = provider;
+        if let Some(url) = url {
+            let mut snap = self
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *snap = TunnelHealthSnapshot {
+                state: "warming".to_string(),
+                provider: TunnelProvider::TailscaleFunnel.as_str().to_string(),
+                public_url: Some(url),
+                grace_until: Some(chrono::Utc::now().timestamp() + FUNNEL_STARTUP_GRACE_SECS),
+                ..Default::default()
+            };
+        }
+    }
+
+    pub fn clear_tailscale_funnel(&self) {
+        if self.quick_tunnel_is_alive() {
+            return;
+        }
+        self.set_cached_public_base(None);
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelProvider::None;
+        *self
+            .inner
+            .tunnel_health
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
+    }
+
+    fn stop_health_watcher(&self) {
+        let old = {
+            let mut guard = self
+                .inner
+                .health_watch_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(handle) = old {
+            handle.abort();
+        }
+    }
+
+    fn spawn_health_watcher(&self) {
+        self.stop_health_watcher();
+        let cfg = self.config();
+        if !cfg.enabled || !cfg.health_watch_enabled {
+            return;
+        }
+        let mgr = self.clone();
+        let handle = tokio::spawn(async move {
+            mgr.health_watch_loop().await;
+        });
+        *self
+            .inner
+            .health_watch_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    async fn health_watch_loop(&self) {
+        loop {
+            if self.inner.shutting_down.load(Ordering::SeqCst) || !self.is_running() {
+                break;
+            }
+            let cfg = self.config();
+            if !cfg.enabled || !cfg.health_watch_enabled {
+                break;
+            }
+            let effective = self.effective_public_base();
+            let sleep_secs = match effective {
+                None => {
+                    {
+                        let mut snap = self
+                            .inner
+                            .tunnel_health
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if snap.state != "idle" || snap.public_url.is_some() {
+                            *snap = TunnelHealthSnapshot::default();
+                        }
+                    }
+                    HEALTH_IDLE_CHECK_SECS
+                }
+                Some((url, provider)) => {
+                    let quick_dead = provider == TunnelProvider::CloudflaredQuick
+                        && !self.quick_tunnel_is_alive();
+                    let res = if quick_dead {
+                        PublicProbeResult {
+                            reachable: false,
+                            status_code: None,
+                            latency_ms: None,
+                            error: Some("cloudflared 临时隧道进程已退出".to_string()),
+                        }
+                    } else {
+                        crate::tunnel::probe_public_health(&url).await
+                    };
+                    let now = chrono::Utc::now().timestamp();
+                    let outcome = {
+                        let mut snap = self
+                            .inner
+                            .tunnel_health
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if quick_dead {
+                            snap.grace_until = None;
+                            let threshold = HEALTH_RECONNECT_FAILURE_THRESHOLD.saturating_sub(1);
+                            if snap.consecutive_failures < threshold {
+                                snap.consecutive_failures = threshold;
+                            }
+                        }
+                        apply_probe_result(&mut snap, provider, &url, &res, now)
+                    };
+                    let mut force_fast = false;
+                    match outcome {
+                        HealthWatchOutcome::NoAction => {}
+                        HealthWatchOutcome::ReconnectTailscale => {
+                            let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+                            if self.is_running() && !self.inner.shutting_down.load(Ordering::SeqCst)
+                            {
+                                let port = self.status().port;
+                                match crate::tunnel::enable_funnel(port).await {
+                                    Ok(result) => {
+                                        if result.ok {
+                                            if let Some(new_url) = result.status.public_url.clone()
+                                            {
+                                                self.set_cached_public_base(Some(new_url.clone()));
+                                                *self
+                                                    .inner
+                                                    .active_tunnel_provider
+                                                    .write()
+                                                    .unwrap_or_else(|e| e.into_inner()) =
+                                                    TunnelProvider::TailscaleFunnel;
+                                                let mut snap = self
+                                                    .inner
+                                                    .tunnel_health
+                                                    .write()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                apply_reconnect_success(
+                                                    &mut snap,
+                                                    TunnelProvider::TailscaleFunnel,
+                                                    Some(new_url),
+                                                    chrono::Utc::now().timestamp(),
+                                                );
+                                                force_fast = true;
+                                            } else {
+                                                let mut snap = self
+                                                    .inner
+                                                    .tunnel_health
+                                                    .write()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                apply_reconnect_failure(
+                                                    &mut snap,
+                                                    "Funnel 重连成功但未返回公网域名".to_string(),
+                                                    chrono::Utc::now().timestamp(),
+                                                );
+                                            }
+                                        } else if let Some(act) = result.activation_url {
+                                            let mut snap = self
+                                                .inner
+                                                .tunnel_health
+                                                .write()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            apply_reconnect_activation_required(
+                                                &mut snap,
+                                                act,
+                                                result.message,
+                                                chrono::Utc::now().timestamp(),
+                                            );
+                                        } else {
+                                            let mut snap = self
+                                                .inner
+                                                .tunnel_health
+                                                .write()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            apply_reconnect_failure(
+                                                &mut snap,
+                                                result.message,
+                                                chrono::Utc::now().timestamp(),
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let mut snap = self
+                                            .inner
+                                            .tunnel_health
+                                            .write()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        apply_reconnect_failure(
+                                            &mut snap,
+                                            err,
+                                            chrono::Utc::now().timestamp(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        HealthWatchOutcome::ReconnectCloudflared => {
+                            let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+                            if self.is_running() && !self.inner.shutting_down.load(Ordering::SeqCst)
+                            {
+                                let old = {
+                                    let mut guard = self
+                                        .inner
+                                        .quick_tunnel
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    guard.take()
+                                };
+                                if let Some(handle) = old {
+                                    handle.stop_blocking();
+                                }
+                                match crate::tunnel::ensure_cloudflared_bin(&self.inner.base_dir)
+                                    .await
+                                {
+                                    Ok((bin, _)) => {
+                                        let port = self.status().port;
+                                        match crate::tunnel::spawn_quick_tunnel(&bin, port).await {
+                                            Ok(handle) => {
+                                                if !self.is_running()
+                                                    || self
+                                                        .inner
+                                                        .shutting_down
+                                                        .load(Ordering::SeqCst)
+                                                {
+                                                    handle.stop_async().await;
+                                                } else {
+                                                    let new_url = handle.public_url().to_string();
+                                                    {
+                                                        let mut guard = self
+                                                            .inner
+                                                            .quick_tunnel
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        *guard = Some(handle);
+                                                    }
+                                                    self.set_cached_public_base(Some(
+                                                        new_url.clone(),
+                                                    ));
+                                                    *self
+                                                        .inner
+                                                        .active_tunnel_provider
+                                                        .write()
+                                                        .unwrap_or_else(|e| e.into_inner()) =
+                                                        TunnelProvider::CloudflaredQuick;
+                                                    *self
+                                                        .inner
+                                                        .quick_tunnel_error
+                                                        .write()
+                                                        .unwrap_or_else(|e| e.into_inner()) = None;
+                                                    let mut snap = self
+                                                        .inner
+                                                        .tunnel_health
+                                                        .write()
+                                                        .unwrap_or_else(|e| e.into_inner());
+                                                    apply_reconnect_success(
+                                                        &mut snap,
+                                                        TunnelProvider::CloudflaredQuick,
+                                                        Some(new_url),
+                                                        chrono::Utc::now().timestamp(),
+                                                    );
+                                                    force_fast = true;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                *self
+                                                    .inner
+                                                    .quick_tunnel_error
+                                                    .write()
+                                                    .unwrap_or_else(|e| e.into_inner()) =
+                                                    Some(err.clone());
+                                                let mut snap = self
+                                                    .inner
+                                                    .tunnel_health
+                                                    .write()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                apply_reconnect_failure(
+                                                    &mut snap,
+                                                    err,
+                                                    chrono::Utc::now().timestamp(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        *self
+                                            .inner
+                                            .quick_tunnel_error
+                                            .write()
+                                            .unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                                        let mut snap = self
+                                            .inner
+                                            .tunnel_health
+                                            .write()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        apply_reconnect_failure(
+                                            &mut snap,
+                                            err,
+                                            chrono::Utc::now().timestamp(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if force_fast {
+                        2
+                    } else {
+                        let snap = self
+                            .inner
+                            .tunnel_health
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner());
+                        match snap.state.as_str() {
+                            "healthy" => HEALTH_PROBE_INTERVAL_SECS,
+                            "warming" | "degraded" => HEALTH_DEGRADED_RETRY_SECS,
+                            _ => 30,
+                        }
+                    }
+                }
+            };
+            tokio::time::sleep(Duration::from_secs(sleep_secs.max(1))).await;
+        }
+    }
+
+    pub async fn start_quick_tunnel(&self) -> Result<StartQuickTunnelResult, String> {
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        if !self.is_running() {
+            return Err("请先启动桥接服务，再开启零配置临时隧道".to_string());
+        }
+        let old = {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(handle) = old {
+            handle.stop_async().await;
+        }
+        self.inner
+            .quick_tunnel_downloading
+            .store(true, Ordering::SeqCst);
+        let ensure_result = crate::tunnel::ensure_cloudflared_bin(&self.inner.base_dir).await;
+        self.inner
+            .quick_tunnel_downloading
+            .store(false, Ordering::SeqCst);
+        let (bin, downloaded) = match ensure_result {
+            Ok(v) => v,
+            Err(err) => {
+                *self
+                    .inner
+                    .quick_tunnel_error
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                return Err(err);
+            }
+        };
+        let port = self.status().port;
+        let handle = match crate::tunnel::spawn_quick_tunnel(&bin, port).await {
+            Ok(h) => h,
+            Err(err) => {
+                *self
+                    .inner
+                    .quick_tunnel_error
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                return Err(err);
+            }
+        };
+        let url = handle.public_url().to_string();
+        *self
+            .inner
+            .quick_tunnel_error
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = Some(handle);
+        }
+        self.set_cached_public_base(Some(url.clone()));
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelProvider::CloudflaredQuick;
+        {
+            let mut snap = self
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *snap = TunnelHealthSnapshot {
+                state: "warming".to_string(),
+                provider: TunnelProvider::CloudflaredQuick.as_str().to_string(),
+                public_url: Some(url.clone()),
+                grace_until: Some(chrono::Utc::now().timestamp() + QUICK_TUNNEL_STARTUP_GRACE_SECS),
+                ..Default::default()
+            };
+        }
+        let mgr = self.clone();
+        let probe_url = url.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let still_same = matches!(
+                mgr.effective_public_base(),
+                Some((ref u, TunnelProvider::CloudflaredQuick)) if u == &probe_url
+            );
+            if !still_same {
+                return;
+            }
+            let res = crate::tunnel::probe_public_health(&probe_url).await;
+            let now = chrono::Utc::now().timestamp();
+            let mut snap = mgr
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if snap.public_url.as_deref() == Some(probe_url.as_str()) {
+                let _ = apply_probe_result(
+                    &mut snap,
+                    TunnelProvider::CloudflaredQuick,
+                    &probe_url,
+                    &res,
+                    now,
+                );
+            }
+        });
+        let status = self.quick_tunnel_status();
+        Ok(StartQuickTunnelResult {
+            ok: true,
+            public_url: Some(url),
+            downloaded,
+            message: if downloaded {
+                "已下载 cloudflared 并开启零配置临时隧道（重启或重连后域名会变化）".to_string()
+            } else {
+                "已开启零配置临时隧道（重启或重连后域名会变化）".to_string()
+            },
+            status,
+        })
+    }
+
+    pub async fn stop_quick_tunnel(&self) -> QuickTunnelStatus {
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        let old = {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        let had_handle = old.is_some();
+        if let Some(handle) = old {
+            handle.stop_async().await;
+        }
+        let was_quick = had_handle
+            || *self
+                .inner
+                .active_tunnel_provider
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                == TunnelProvider::CloudflaredQuick;
+        if was_quick {
+            *self
+                .inner
+                .active_tunnel_provider
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = TunnelProvider::None;
+            self.set_cached_public_base(None);
+            *self
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
+        }
+        self.quick_tunnel_status()
+    }
+
+    pub async fn probe_public_now(
+        &self,
+        base_url_override: Option<String>,
+    ) -> Result<PublicProbeResult, String> {
+        let explicit = base_url_override
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let effective = self.effective_public_base();
+        let target = explicit
+            .clone()
+            .or_else(|| effective.as_ref().map(|(u, _)| u.clone()));
+        let Some(url) = target else {
+            return Err(
+                "尚未检测到公网地址，请先开启零配置临时隧道、Tailscale Funnel 或配置自定义域名"
+                    .to_string(),
+            );
+        };
+        let res = crate::tunnel::probe_public_health(&url).await;
+        let matches_current = effective
+            .as_ref()
+            .map(|(u, _)| u.trim_end_matches('/') == url.trim_end_matches('/'))
+            .unwrap_or(false);
+        if matches_current {
+            let provider = effective
+                .as_ref()
+                .map(|(_, p)| *p)
+                .unwrap_or(TunnelProvider::None);
+            let now = chrono::Utc::now().timestamp();
+            let mut snap = self
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = apply_probe_result(&mut snap, provider, &url, &res, now);
+        }
+        Ok(res)
+    }
+
     pub fn current_workspace(&self) -> Result<Option<PathBuf>, BridgeError> {
         let cfg = self.config();
         match cfg.workspace_root.as_deref() {
@@ -256,9 +1103,11 @@ impl BridgeManager {
             .as_ref()
             .map(|h| h.addr.port())
             .unwrap_or(cfg.port);
-        let public_base = PublicBaseUrl::from_config(&cfg)
-            .base
-            .or_else(|| self.cached_public_base());
+        let effective = self.effective_public_base();
+        let (public_base, provider) = match effective {
+            Some((base, provider)) => (Some(base), provider),
+            None => (None, TunnelProvider::None),
+        };
         let mcp_endpoint = public_base
             .as_ref()
             .map(|b| format!("{}/mcp", b.trim_end_matches('/')))
@@ -270,6 +1119,13 @@ impl BridgeManager {
                 }
             });
         let active_grants = self.inner.store.list_grants().map(|g| g.len()).unwrap_or(0);
+        let tunnel_health = self
+            .inner
+            .tunnel_health
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let quick_tunnel = self.quick_tunnel_status();
         BridgeStatus {
             running,
             port: handle_addr,
@@ -289,6 +1145,9 @@ impl BridgeManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             config_version: self.inner.config_version.load(Ordering::Relaxed),
+            tunnel_provider: provider.as_str().to_string(),
+            tunnel_health,
+            quick_tunnel,
         }
     }
 
@@ -312,6 +1171,7 @@ impl BridgeManager {
         let old = self.config();
         let was_running = self.is_running();
         let port_changed = old.port != new_cfg.port;
+        let health_watch_changed = old.health_watch_enabled != new_cfg.health_watch_enabled;
         *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = new_cfg.clone();
         if was_running {
             if port_changed || !new_cfg.enabled {
@@ -325,6 +1185,20 @@ impl BridgeManager {
                         return Err(e);
                     }
                 }
+            } else if health_watch_changed {
+                if new_cfg.health_watch_enabled {
+                    self.spawn_health_watcher();
+                } else {
+                    self.stop_health_watcher();
+                    *self
+                        .inner
+                        .tunnel_health
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
+                }
+            }
+            if self.is_running() && new_cfg.health_watch_enabled {
+                self.sync_health_target_from_effective();
             }
         } else if new_cfg.enabled {
             if let Err(e) = self.start_locked().await {
@@ -462,6 +1336,9 @@ impl BridgeManager {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(chrono::Utc::now().timestamp());
 
+        if cfg.health_watch_enabled {
+            self.spawn_health_watcher();
+        }
         // 尝试自动探测公网地址
         if self.cached_public_base().is_none() && cfg.public_url_override.is_none() {
             let mgr = self.clone();
@@ -469,7 +1346,7 @@ impl BridgeManager {
             tokio::spawn(async move {
                 if let Ok(ts) = crate::tunnel::detect_tailscale(port).await {
                     if ts.funnel_active {
-                        mgr.set_cached_public_base(ts.public_url.clone());
+                        mgr.mark_tailscale_funnel_active(ts.public_url.clone());
                     }
                 }
             });
@@ -486,6 +1363,30 @@ impl BridgeManager {
     /// 持锁版本：调用方必须已持有 `op_lock`。
     async fn stop_locked(&self) -> BridgeStatus {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.stop_health_watcher();
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        let quick = {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(handle) = quick {
+            handle.stop_async().await;
+        }
+        self.set_cached_public_base(None);
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelProvider::None;
+        *self
+            .inner
+            .tunnel_health
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
         let handle = {
             let mut guard = self.inner.handle.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
@@ -504,6 +1405,29 @@ impl BridgeManager {
     /// 应用退出时的同步停止（避免退出阶段无法等待异步）。
     pub fn stop_blocking(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.stop_health_watcher();
+        let quick = {
+            let mut guard = self
+                .inner
+                .quick_tunnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(handle) = quick {
+            handle.stop_blocking();
+        }
+        self.set_cached_public_base(None);
+        *self
+            .inner
+            .active_tunnel_provider
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelProvider::None;
+        *self
+            .inner
+            .tunnel_health
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
         let handle = {
             let mut guard = self.inner.handle.lock().unwrap_or_else(|e| e.into_inner());
             guard.take()
@@ -634,5 +1558,304 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status.config_version, before + 1);
+    }
+
+    fn probe_res(
+        reachable: bool,
+        status_code: Option<u16>,
+        error: Option<&str>,
+    ) -> PublicProbeResult {
+        PublicProbeResult {
+            reachable,
+            status_code,
+            latency_ms: Some(20),
+            error: error.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn health_state_machine_degrades_then_reconnects_after_threshold() {
+        let mut snap = TunnelHealthSnapshot::default();
+        let fail = probe_res(false, Some(503), None);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &fail,
+                100
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(snap.state, "degraded");
+        assert_eq!(snap.consecutive_failures, 1);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &fail,
+                110
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(snap.state, "degraded");
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &fail,
+                120
+            ),
+            HealthWatchOutcome::ReconnectTailscale
+        );
+        assert_eq!(snap.state, "reconnecting");
+
+        apply_reconnect_failure(&mut snap, "funnel down".into(), 125);
+        assert_eq!(snap.state, "offline");
+        assert_eq!(snap.reconnect_attempts, 1);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &fail,
+                130
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(snap.state, "offline");
+        assert_eq!(reconnect_cooldown_secs(1), 180);
+
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &fail,
+                310
+            ),
+            HealthWatchOutcome::ReconnectTailscale
+        );
+        assert_eq!(snap.state, "reconnecting");
+
+        let ok = probe_res(true, Some(200), None);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::TailscaleFunnel,
+                "https://a.ts.net",
+                &ok,
+                320
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(snap.state, "healthy");
+        assert_eq!(snap.consecutive_failures, 0);
+        assert_eq!(snap.reconnect_attempts, 0);
+    }
+
+    #[test]
+    fn manual_override_never_triggers_tunnel_reconnect() {
+        let mut snap = TunnelHealthSnapshot::default();
+        let fail = probe_res(false, None, Some("timeout"));
+        for i in 0..3 {
+            let out = apply_probe_result(
+                &mut snap,
+                TunnelProvider::ManualOverride,
+                "https://proxy.example",
+                &fail,
+                100 + i * 10,
+            );
+            assert_eq!(out, HealthWatchOutcome::NoAction);
+        }
+        assert_eq!(snap.state, "offline");
+        assert_eq!(snap.consecutive_failures, 3);
+    }
+
+    #[test]
+    fn quick_tunnel_failure_triggers_cloudflared_reconnect_after_threshold() {
+        let mut snap = TunnelHealthSnapshot::default();
+        let fail = probe_res(false, Some(530), None);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                1
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                2
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                3
+            ),
+            HealthWatchOutcome::ReconnectCloudflared
+        );
+        assert_eq!(snap.state, "reconnecting");
+        apply_reconnect_success(
+            &mut snap,
+            TunnelProvider::CloudflaredQuick,
+            Some("https://b.trycloudflare.com".into()),
+            10,
+        );
+        assert_eq!(
+            snap.public_url.as_deref(),
+            Some("https://b.trycloudflare.com")
+        );
+        assert_eq!(snap.consecutive_failures, 0);
+        assert!(snap.last_error.is_none());
+    }
+
+    #[test]
+    fn activation_url_prevents_reconnect_loop() {
+        let mut snap = TunnelHealthSnapshot::default();
+        apply_reconnect_activation_required(
+            &mut snap,
+            "https://login.tailscale.com/f/funnel?x=1".into(),
+            "需要在浏览器确认".into(),
+            50,
+        );
+        let fail = probe_res(false, None, Some("dns fail"));
+        for i in 0..3 {
+            assert_eq!(
+                apply_probe_result(
+                    &mut snap,
+                    TunnelProvider::TailscaleFunnel,
+                    "https://a.ts.net",
+                    &fail,
+                    60 + i
+                ),
+                HealthWatchOutcome::NoAction
+            );
+        }
+        assert_eq!(snap.state, "offline");
+        assert!(snap.activation_url.is_some());
+    }
+
+    #[test]
+    fn dead_quick_tunnel_keeps_provider_and_does_not_misclassify_tailscale() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        mgr.set_cached_public_base(Some("https://dead-quick.trycloudflare.com".into()));
+        *mgr.inner.active_tunnel_provider.write().unwrap() = TunnelProvider::CloudflaredQuick;
+        let (url, provider) = mgr.effective_public_base().unwrap();
+        assert_eq!(url, "https://dead-quick.trycloudflare.com");
+        assert_eq!(provider, TunnelProvider::CloudflaredQuick);
+    }
+
+    #[test]
+    fn quick_tunnel_grace_period_absorbs_dns_propagation_without_reconnecting() {
+        let mut snap = TunnelHealthSnapshot {
+            state: "warming".to_string(),
+            provider: TunnelProvider::CloudflaredQuick.as_str().to_string(),
+            public_url: Some("https://a.trycloudflare.com".into()),
+            grace_until: Some(190),
+            ..Default::default()
+        };
+        let fail = probe_res(false, Some(530), None);
+        for t in [100, 120, 150, 189] {
+            assert_eq!(
+                apply_probe_result(
+                    &mut snap,
+                    TunnelProvider::CloudflaredQuick,
+                    "https://a.trycloudflare.com",
+                    &fail,
+                    t
+                ),
+                HealthWatchOutcome::NoAction
+            );
+            assert_eq!(snap.state, "warming");
+            assert_eq!(snap.consecutive_failures, 0);
+            assert!(snap.last_error.is_none());
+        }
+
+        // 宽限期内一旦就绪立即转为 healthy 并清除宽限期
+        let ok = probe_res(true, Some(200), None);
+        assert_eq!(
+            apply_probe_result(
+                &mut snap,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &ok,
+                160
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(snap.state, "healthy");
+        assert!(snap.grace_until.is_none());
+
+        // 宽限期结束后连续失败 3 次按原状态机触发重连
+        let mut expired = TunnelHealthSnapshot {
+            grace_until: Some(190),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply_probe_result(
+                &mut expired,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                191
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(expired.consecutive_failures, 1);
+        assert!(expired.grace_until.is_none());
+        assert_eq!(
+            apply_probe_result(
+                &mut expired,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                201
+            ),
+            HealthWatchOutcome::NoAction
+        );
+        assert_eq!(
+            apply_probe_result(
+                &mut expired,
+                TunnelProvider::CloudflaredQuick,
+                "https://a.trycloudflare.com",
+                &fail,
+                211
+            ),
+            HealthWatchOutcome::ReconnectCloudflared
+        );
+    }
+
+    #[test]
+    fn reconnect_success_sets_new_grace_window_for_quick_tunnel() {
+        let mut snap = TunnelHealthSnapshot {
+            state: "reconnecting".to_string(),
+            ..Default::default()
+        };
+        apply_reconnect_success(
+            &mut snap,
+            TunnelProvider::CloudflaredQuick,
+            Some("https://fresh.trycloudflare.com".into()),
+            1000,
+        );
+        assert_eq!(snap.state, "warming");
+        assert_eq!(
+            snap.grace_until,
+            Some(1000 + QUICK_TUNNEL_STARTUP_GRACE_SECS)
+        );
     }
 }

@@ -579,6 +579,39 @@ impl AntigravityManager {
             }
         }
 
+        // 1.5 双通道同步保活：若存在 channel_tokens 且子通道令牌即将过期，按各自对应的 Client ID 顺带刷新（失败不阻塞主流程）
+        if let Some(channels) = account.token.channel_tokens.as_mut() {
+            for (ch_key, ch_tok) in channels.iter_mut() {
+                if ch_tok.refresh_token.trim().is_empty() {
+                    continue;
+                }
+                let ch_need_refresh = match ch_tok.expiry_timestamp {
+                    Some(exp) => ch_tok.access_token.trim().is_empty() || (exp - now) < 300,
+                    None => true,
+                };
+                if ch_need_refresh {
+                    if let Ok(new_tok) = self
+                        .oauth
+                        .refresh_access_token_with_client(
+                            &ch_tok.refresh_token,
+                            Some(ch_key.as_str()),
+                        )
+                        .await
+                    {
+                        ch_tok.access_token = new_tok.access_token;
+                        ch_tok.expires_in = new_tok.expires_in;
+                        ch_tok.expiry_timestamp = new_tok.expiry_timestamp;
+                        if new_tok.id_token.is_some() {
+                            ch_tok.id_token = new_tok.id_token;
+                        }
+                        if !new_tok.refresh_token.trim().is_empty() {
+                            ch_tok.refresh_token = new_tok.refresh_token;
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. 仅在缺少 project_id 或 subscription_tier 时调用 loadCodeAssist，已有缓存直接复用
         let need_load_code_assist = account
             .token
@@ -629,17 +662,18 @@ impl AntigravityManager {
         match fetch_res {
             QuotaFetchResult::Success(mut quota) => {
                 // 回填订阅等级：优先使用本次 loadCodeAssist 返回值，其次保留已有值，避免刷配额时抹除 PRO/ULTRA 标签
-                if quota.subscription_tier.is_none() {
-                    quota.subscription_tier = fetched_tier.or_else(|| {
-                        account
-                            .quota
-                            .as_ref()
-                            .and_then(|q| q.subscription_tier.clone())
-                    });
+                if let Some(t) = fetched_tier {
+                    quota.subscription_tier = Some(t);
+                } else if quota.subscription_tier.is_none() {
+                    quota.subscription_tier = account
+                        .quota
+                        .as_ref()
+                        .and_then(|q| q.subscription_tier.clone());
                 }
-                if quota.raw_tier.is_none() {
-                    quota.raw_tier = fetched_raw_tier
-                        .or_else(|| account.quota.as_ref().and_then(|q| q.raw_tier.clone()));
+                if let Some(rt) = fetched_raw_tier {
+                    quota.raw_tier = Some(rt);
+                } else if quota.raw_tier.is_none() {
+                    quota.raw_tier = account.quota.as_ref().and_then(|q| q.raw_tier.clone());
                 }
                 if quota.is_forbidden == Some(true) {
                     quota.is_forbidden = Some(false);
@@ -658,6 +692,7 @@ impl AntigravityManager {
                         Some(auth::BUILTIN_UNIFIED_CLIENT_KEY.to_string());
                     account.token.is_gcp_tos = Some(false);
                 }
+                account.token.normalize_consumer_unified_client();
                 account.quota = Some(quota.clone());
                 // 成功时解除以往的临时错误标记
                 let disabled_lower = account
@@ -958,14 +993,20 @@ impl AntigravityManager {
                 .chain(summaries.iter().map(|s| s.id.as_str()))
             {
                 let credential = cache.entry(id.to_owned()).or_insert_with(|| {
-                    storage
-                        .get_account(id)
-                        .ok()
-                        .flatten()
-                        .map(|a| (a.token.refresh_token, a.id, a.email))
+                    storage.get_account(id).ok().flatten().map(|a| {
+                        let mut rts = vec![a.token.refresh_token];
+                        if let Some(channels) = a.token.channel_tokens.as_ref() {
+                            for ch in channels.values() {
+                                if !ch.refresh_token.trim().is_empty() {
+                                    rts.push(ch.refresh_token.clone());
+                                }
+                            }
+                        }
+                        (rts, a.id, a.email)
+                    })
                 });
-                if let Some((token, account_id, email)) = credential {
-                    if token.trim() == trimmed {
+                if let Some((tokens, account_id, email)) = credential {
+                    if tokens.iter().any(|t| t.trim() == trimmed) {
                         return Some((account_id.clone(), email.clone()));
                     }
                 }
@@ -1123,7 +1164,51 @@ impl AntigravityManager {
             {
                 acc.name = user_info.name;
             }
+            let mut merged_channels = acc.token.channel_tokens.take().unwrap_or_default();
+            let old_key = acc
+                .token
+                .oauth_client_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(|k| k.to_ascii_lowercase())
+                .unwrap_or_else(|| crate::auth::BUILTIN_STANDARD_CLIENT_KEY.to_string());
+            merged_channels
+                .entry(old_key)
+                .or_insert(crate::types::ChannelTokenInfo {
+                    access_token: acc.token.access_token.clone(),
+                    refresh_token: acc.token.refresh_token.clone(),
+                    expires_in: acc.token.expires_in,
+                    token_type: acc.token.token_type.clone(),
+                    expiry_timestamp: acc.token.expiry_timestamp,
+                    id_token: acc.token.id_token.clone(),
+                    is_gcp_tos: acc.token.is_gcp_tos,
+                });
+            let mut token_info = token_info;
+            token_info.normalize_consumer_unified_client();
+            let new_key = token_info
+                .oauth_client_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .map(|k| k.to_ascii_lowercase())
+                .unwrap_or_else(|| crate::auth::BUILTIN_STANDARD_CLIENT_KEY.to_string());
+            merged_channels.insert(
+                new_key,
+                crate::types::ChannelTokenInfo {
+                    access_token: token_info.access_token.clone(),
+                    refresh_token: token_info.refresh_token.clone(),
+                    expires_in: token_info.expires_in,
+                    token_type: token_info.token_type.clone(),
+                    expiry_timestamp: token_info.expiry_timestamp,
+                    id_token: token_info.id_token.clone(),
+                    is_gcp_tos: token_info.is_gcp_tos,
+                },
+            );
             acc.token = token_info;
+            if !merged_channels.is_empty() {
+                acc.token.channel_tokens = Some(merged_channels);
+            }
             acc.tags = normalize_tags(&acc.tags, &tags, false)?;
             acc.disabled = false;
             acc.disabled_reason = None;
@@ -1133,6 +1218,8 @@ impl AntigravityManager {
             acc.validation_url = None;
             (id, acc)
         } else {
+            let mut token_info = token_info;
+            token_info.normalize_consumer_unified_client();
             let id = uuid::Uuid::new_v4().to_string();
             let acc = Account {
                 id: id.clone(),

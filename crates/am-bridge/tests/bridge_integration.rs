@@ -64,6 +64,7 @@ fn setup(profile: &str) -> Fixture {
         auto_start_with_app: false,
         auto_tunnel_funnel: false,
         public_url_override: None,
+        health_watch_enabled: false,
     };
     manager.set_config(cfg);
 
@@ -1021,6 +1022,74 @@ async fn public_url_override_takes_precedence_over_cached_tunnel() {
     assert_eq!(
         fx.manager.status().public_base_url.as_deref(),
         Some("https://override.test")
+    );
+}
+
+#[tokio::test]
+async fn quick_tunnel_trycloudflare_url_works_with_oauth_and_pairing() {
+    let fx = setup("standard");
+    let quick_base = "https://demo-quick-123.trycloudflare.com";
+    fx.manager.set_cached_public_base(Some(quick_base.into()));
+
+    let status = fx.manager.status();
+    assert_eq!(status.public_base_url.as_deref(), Some(quick_base));
+    assert_eq!(
+        status.mcp_endpoint.as_deref(),
+        Some("https://demo-quick-123.trycloudflare.com/mcp")
+    );
+
+    let app = am_bridge::build_router(ApiState::new(fx.manager.clone()));
+    let pr = app
+        .oneshot(
+            req(Method::GET, "/.well-known/oauth-protected-resource")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pr.status(), StatusCode::OK);
+    let pr_json = body_json(pr).await;
+    assert_eq!(
+        pr_json["resource"],
+        "https://demo-quick-123.trycloudflare.com/mcp"
+    );
+    assert_eq!(pr_json["authorization_servers"][0], quick_base);
+
+    let app = am_bridge::build_router(ApiState::new(fx.manager.clone()));
+    let asmeta = app
+        .oneshot(
+            req(Method::GET, "/.well-known/oauth-authorization-server")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(asmeta.status(), StatusCode::OK);
+    let as_json = body_json(asmeta).await;
+    assert_eq!(as_json["issuer"], quick_base);
+
+    // 完整走一遍 DCR + 一次性配对码 + PKCE 换 token，确认鉴权链路完全不变
+    let access = fresh_access_token(&fx, "trycloud-quick").await;
+    let app = am_bridge::build_router(ApiState::new(fx.manager.clone()));
+    let init = app
+        .oneshot(
+            req(Method::POST, "/mcp")
+                .header("authorization", format!("Bearer {access}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                           "params":{"protocolVersion":"2025-06-18"}})
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(init.status(), StatusCode::OK);
+    let init_json = body_json(init).await;
+    assert_eq!(
+        init_json["result"]["serverInfo"]["name"],
+        "antigravity-bridge"
     );
 }
 

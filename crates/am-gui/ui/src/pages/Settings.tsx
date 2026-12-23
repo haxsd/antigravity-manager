@@ -90,6 +90,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   }>({
     app: '',
   });
+  const [launchArgsText, setLaunchArgsText] = useState('');
 
   // 系统遥测与默认路径信息
   const [systemInfo, setSystemInfo] = useState<SystemInfo>({
@@ -124,6 +125,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     customPaths: {
       app: string;
     };
+    launchArgsText: string;
   };
 
   type ConfigOverrides = Partial<PersistedSettingsState>;
@@ -144,6 +146,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     lightweightMode: false,
     autoCheckUpdates: true,
     customPaths: { app: '' },
+    launchArgsText: '',
   });
 
   const triggerSaved = useCallback(() => {
@@ -200,6 +203,10 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         },
         bridge: existing?.bridge,
         executor: existing?.executor,
+        launch_args: snapshot.launchArgsText
+          .split(/\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
       };
 
       try {
@@ -262,6 +269,10 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
             };
           }
 
+          loaded.launchArgsText = Array.isArray(cfg.launch_args)
+            ? cfg.launch_args.join(' ')
+            : '';
+
           if (cfg.tray) {
             loaded.trayEnabled = cfg.tray.enabled ?? true;
             const act = (cfg.tray.left_click_action || 'popover').toLowerCase();
@@ -300,6 +311,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         setDefaultStrategy(merged.strategy);
         setDefaultPool(merged.pool);
         setCustomPaths(merged.customPaths);
+        setLaunchArgsText(merged.launchArgsText);
         setTrayMode(merged.trayEnabled);
         setTrayClickAction(merged.trayClick);
         setCloseToTray(merged.closeToTray);
@@ -1101,7 +1113,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                             const val = e.target.value;
                             setCustomPaths((prev) => ({ ...prev, [item.key]: val }));
                           }}
-                          onBlur={() => persistConfig()}
+                          onBlur={() => persistConfig({ customPaths })}
                           className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1a1b20] border border-gray-200 dark:border-zinc-800 text-[10.5px] font-mono text-gray-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 transition-colors"
                           placeholder={systemInfo[`${item.key}_path`] || tUi(lang, 'settings_custom_path_placeholder')}
                         />
@@ -1120,6 +1132,40 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     </div>
                   );
                 })}
+
+                {/* 客户端启动参数 (launch_args)：重启切号时自动透传 */}
+                <div className="p-2.5 rounded-xl bg-gray-50/80 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-[200px] shrink-0">
+                    <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                      <Terminal className="w-3.5 h-3.5" />
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100">
+                        {tUi(lang, 'settings_launch_args_title')}
+                      </div>
+                      <div className="text-[9.5px] text-gray-400">{tUi(lang, 'settings_launch_args_desc')}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={launchArgsText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setLaunchArgsText(val);
+                      }}
+                      onBlur={() => persistConfig({ launchArgsText })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          (e.target as HTMLInputElement).blur();
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1a1b20] border border-gray-200 dark:border-zinc-800 text-[10.5px] font-mono text-gray-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 transition-colors"
+                      placeholder={tUi(lang, 'settings_launch_args_placeholder')}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
           </div>

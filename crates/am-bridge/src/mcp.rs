@@ -62,10 +62,7 @@ fn empty_response(status: StatusCode, extra: HeaderMap) -> Response {
 
 /// 推导对外基地址（优先级：用户显式覆盖 > 自动探测的公网地址 > 请求头 > 回环）。
 pub fn resolve_public_base(state: &ApiState, headers: &HeaderMap) -> String {
-    if let Some(base) = crate::state::PublicBaseUrl::from_config(&state.manager.config()).base {
-        return base;
-    }
-    if let Some(base) = state.manager.cached_public_base() {
+    if let Some((base, _provider)) = state.manager.effective_public_base() {
         return base;
     }
     if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {

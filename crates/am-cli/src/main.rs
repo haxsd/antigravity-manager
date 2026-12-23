@@ -211,6 +211,10 @@ enum Commands {
         /// Toggle lightweight mode (destroy WebView process when hidden in tray): on / off
         #[arg(long)]
         lightweight: Option<String>,
+
+        /// Set desktop client launch args (space-separated, or 'clear'/'none'/'' to clear)
+        #[arg(long)]
+        launch_args: Option<String>,
     },
 
     /// 📦 Export all accounts into a portable backup JSON file
@@ -525,6 +529,7 @@ async fn main() -> Result<()> {
             close_to_tray,
             quiet_autostart,
             lightweight,
+            launch_args,
         }) => {
             handle_config(
                 show,
@@ -536,6 +541,7 @@ async fn main() -> Result<()> {
                 close_to_tray.as_deref(),
                 quiet_autostart.as_deref(),
                 lightweight.as_deref(),
+                launch_args.as_deref(),
             )?;
         }
         Some(Commands::Export { output }) => {
@@ -2070,6 +2076,7 @@ fn handle_config(
     close_to_tray: Option<&str>,
     quiet_autostart: Option<&str>,
     lightweight: Option<&str>,
+    launch_args: Option<&str>,
 ) -> Result<()> {
     let mut cfg = am_core::AppConfig::load();
     let mut modified = false;
@@ -2179,6 +2186,27 @@ fn handle_config(
         );
     }
 
+    if let Some(la) = launch_args {
+        let trimmed = la.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("clear")
+            || trimmed.eq_ignore_ascii_case("none")
+        {
+            cfg.launch_args.clear();
+        } else {
+            cfg.launch_args = trimmed.split_whitespace().map(|s| s.to_string()).collect();
+        }
+        modified = true;
+        println!(
+            "⚙️ Client Launch Args: {}",
+            if cfg.launch_args.is_empty() {
+                "CLEARED".yellow()
+            } else {
+                cfg.launch_args.join(" ").cyan()
+            }
+        );
+    }
+
     if modified {
         cfg.save()?;
         println!("{}", "✅ Configuration saved successfully!".green());
@@ -2190,7 +2218,8 @@ fn handle_config(
             && tray_click.is_none()
             && close_to_tray.is_none()
             && quiet_autostart.is_none()
-            && lightweight.is_none())
+            && lightweight.is_none()
+            && launch_args.is_none())
     {
         println!(
             "{}",

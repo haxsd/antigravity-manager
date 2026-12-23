@@ -38,6 +38,7 @@ import {
   BridgeSecurityProfile,
   BridgeStatus,
   BridgeTunnelStatus,
+  BridgeQuickTunnelStatus,
   isTauri,
 } from '../api';
 import { tUi } from '../i18n/ui';
@@ -146,7 +147,7 @@ const Toggle: React.FC<{
   </button>
 );
 
-const Badge: React.FC<{ tone: 'ok' | 'warn' | 'off' | 'info'; children: React.ReactNode }> = ({
+const Badge: React.FC<{ tone: 'ok' | 'warn' | 'off' | 'info' | 'bad'; children: React.ReactNode }> = ({
   tone,
   children,
 }) => {
@@ -155,6 +156,7 @@ const Badge: React.FC<{ tone: 'ok' | 'warn' | 'off' | 'info'; children: React.Re
     warn: 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/25',
     off: 'bg-slate-500/10 text-slate-500 dark:text-zinc-500 border-slate-500/20',
     info: 'bg-blue-500/12 text-blue-600 dark:text-blue-400 border-blue-500/25',
+    bad: 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/25',
   } as const;
   return (
     <span
@@ -252,6 +254,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [tunnel, setTunnel] = useState<BridgeTunnelStatus | null>(null);
+  const [quickTunnel, setQuickTunnel] = useState<BridgeQuickTunnelStatus | null>(null);
   const [activationUrl, setActivationUrl] = useState<string | null>(null);
   const [probe, setProbe] = useState<string | null>(null);
 
@@ -323,6 +326,10 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         if (res.funnel_active) void api.bridgeGetStatus().then(setStatus);
       })
       .catch(() => setTunnel(null));
+    void api
+      .bridgeDetectQuickTunnel()
+      .then((qt) => setQuickTunnel(qt))
+      .catch(() => setQuickTunnel(null));
   }, [refreshAll, refreshGrants, refreshActivity]);
 
   // 配对码倒计时
@@ -366,6 +373,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
     run('service', async () => {
       const st = next ? await api.bridgeStart() : await api.bridgeStop();
       setStatus(st);
+      if (st.quick_tunnel) setQuickTunnel(st.quick_tunnel);
       applyConfig(await api.bridgeGetConfig());
       flash(next ? t('bridge_started') : t('bridge_stopped'));
       void refreshGrants();
@@ -374,6 +382,12 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           .bridgeDetectTunnel()
           .then((res) => setTunnel(res))
           .catch(() => undefined);
+        void api
+          .bridgeDetectQuickTunnel()
+          .then((qt) => setQuickTunnel(qt))
+          .catch(() => undefined);
+      } else {
+        setQuickTunnel(null);
       }
     });
 
@@ -411,6 +425,8 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
     run('autostart', async () => patchConfig({ auto_start_with_app: v }));
   const handleAutoTunnel = (v: boolean) =>
     run('autotunnel', async () => patchConfig({ auto_tunnel_funnel: v }));
+  const handleHealthWatch = (v: boolean) =>
+    run('health-watch', async () => patchConfig({ health_watch_enabled: v }));
 
   const copy = async (text: string, tag: string) => {
     try {
@@ -433,6 +449,26 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
       flash(ok ? t('bridge_pairing_generated_copied') : t('bridge_pairing_generated'));
     });
 
+  const handleQuickTunnelStart = () =>
+    run('quick-tunnel', async () => {
+      const res = await api.bridgeStartQuickTunnel();
+      setQuickTunnel(res.status);
+      if (res.ok) {
+        flash(res.message || t('bridge_quick_tunnel_started'));
+        setStatus(await api.bridgeGetStatus());
+      } else {
+        flash(res.message || t('bridge_quick_tunnel_failed'));
+      }
+    });
+
+  const handleQuickTunnelStop = () =>
+    run('quick-tunnel', async () => {
+      const st = await api.bridgeStopQuickTunnel();
+      setQuickTunnel(st);
+      setStatus(await api.bridgeGetStatus());
+      flash(t('bridge_quick_tunnel_stopped'));
+    });
+
   const handleTunnelEnable = () =>
     run('tunnel', async () => {
       const res = await api.bridgeEnableFunnel();
@@ -441,6 +477,10 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
       if (res.ok) {
         flash(t('bridge_funnel_on'));
         setStatus(await api.bridgeGetStatus());
+        void api
+          .bridgeDetectQuickTunnel()
+          .then((qt) => setQuickTunnel(qt))
+          .catch(() => undefined);
       } else {
         flash(res.message);
       }
@@ -463,6 +503,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           ? t('bridge_probe_ok').replace('{{ms}}', String(res.latency_ms ?? 0))
           : `${t('bridge_probe_fail')}${res.error ?? res.status_code ?? ''}`
       );
+      setStatus(await api.bridgeGetStatus());
     });
 
   const handleRestore = (id: string) =>
@@ -482,6 +523,55 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const publicBase = status?.public_base_url ?? tunnel?.public_url ?? '';
   const profileId = (config?.security_profile ?? 'standard') as BridgeSecurityProfile;
   const workspace = config?.workspace_root ?? '';
+  const quick = quickTunnel ?? status?.quick_tunnel ?? null;
+  const provider = status?.tunnel_provider ?? 'none';
+  const health = status?.tunnel_health;
+  const healthState = health?.state ?? 'idle';
+  const healthTone: 'ok' | 'warn' | 'bad' | 'off' | 'info' =
+    healthState === 'healthy'
+      ? 'ok'
+      : healthState === 'degraded'
+        ? 'warn'
+        : healthState === 'reconnecting' || healthState === 'warming'
+          ? 'info'
+          : healthState === 'offline'
+            ? 'bad'
+            : 'off';
+  const healthLabel =
+    healthState === 'healthy'
+      ? t('bridge_health_healthy').replace('{{ms}}', String(health?.latency_ms ?? '—'))
+      : healthState === 'degraded'
+        ? t('bridge_health_degraded').replace('{{n}}', String(health?.consecutive_failures ?? 0))
+        : healthState === 'warming'
+          ? t('bridge_health_warming')
+          : healthState === 'reconnecting'
+            ? t('bridge_health_reconnecting')
+            : healthState === 'offline'
+              ? t('bridge_health_offline')
+              : t('bridge_health_idle');
+  const providerLabel =
+    provider === 'cloudflared_quick'
+      ? t('bridge_provider_quick')
+      : provider === 'tailscale_funnel'
+        ? t('bridge_provider_tailscale')
+        : provider === 'manual_override'
+          ? t('bridge_provider_manual')
+          : t('bridge_provider_none');
+  const effectiveActivationUrl = activationUrl ?? health?.activation_url ?? null;
+
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      void api
+        .bridgeGetStatus()
+        .then((st) => {
+          setStatus(st);
+          if (st.quick_tunnel) setQuickTunnel(st.quick_tunnel);
+        })
+        .catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [running]);
 
   const funnelActive = !!tunnel?.funnel_active;
   const tunnelReady = Boolean(
@@ -498,7 +588,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
       '{{tunnel}}',
       tunnelReady
         ? t('bridge_tunnel_online')
-        : tunnel?.installed
+        : quick?.installed || tunnel?.installed
           ? t('bridge_tunnel_idle')
           : t('bridge_tunnel_missing')
     );
@@ -586,6 +676,10 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                   setTunnel(res);
                   if (res.funnel_active) void api.bridgeGetStatus().then(setStatus);
                 })
+                .catch(() => undefined);
+              void api
+                .bridgeDetectQuickTunnel()
+                .then((qt) => setQuickTunnel(qt))
                 .catch(() => undefined);
             }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.05]"
@@ -707,10 +801,20 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         subtitle={t('bridge_step2_desc')}
         right={
           status && running ? (
-            <Badge tone={tunnelReady ? 'ok' : 'warn'}>
-              <Globe2 className="h-3 w-3" />
-              {tunnelReady ? t('bridge_tunnel_online') : t('bridge_tunnel_idle')}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={tunnelReady ? 'ok' : 'warn'}>
+                <Globe2 className="h-3 w-3" />
+                {tunnelReady ? providerLabel : t('bridge_tunnel_idle')}
+              </Badge>
+              {tunnelReady && health && (
+                <Badge tone={healthTone}>
+                  {(healthState === 'reconnecting' || healthState === 'warming') && (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  )}
+                  {healthLabel}
+                </Badge>
+              )}
+            </div>
           ) : undefined
         }
       >
@@ -729,37 +833,82 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         ) : (
           <div className="space-y-3">
             {!tunnelReady && (
-              <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5">
+              <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5">
                 <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   {t('bridge_step2_need_funnel')}
                 </p>
-                {!tunnel || tunnel.installed ? (
-                  <button onClick={() => void handleTunnelEnable()} disabled={busy === 'tunnel'} className={primaryBtn}>
-                    {busy === 'tunnel' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radio className="h-3.5 w-3.5" />}
-                    {t('bridge_step2_funnel_cta')}
-                  </button>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-400/80">
-                      {t('bridge_step2_no_tailscale')}
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <div className="space-y-2 rounded-xl border border-blue-500/25 bg-blue-500/[0.04] p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      {t('bridge_quick_tunnel_title')}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                      {t('bridge_quick_tunnel_desc')}
                     </p>
                     <button
-                      onClick={() => void api.openExternalUrl(TAILSCALE_DOWNLOAD_URL)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                      onClick={() => void handleQuickTunnelStart()}
+                      disabled={busy === 'quick-tunnel' || quick?.downloading}
+                      className={`w-full ${primaryBtn}`}
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      {t('bridge_step2_install_tailscale')}
-                      <ExternalLink className="h-3 w-3 opacity-70" />
+                      {busy === 'quick-tunnel' || quick?.downloading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Radio className="h-3.5 w-3.5" />
+                      )}
+                      {quick?.downloading
+                        ? t('bridge_quick_tunnel_downloading')
+                        : t('bridge_quick_tunnel_cta')}
                     </button>
+                    <p className="text-[10px] leading-relaxed text-slate-400 dark:text-zinc-500">
+                      {t('bridge_quick_tunnel_ephemeral_note')}
+                    </p>
                   </div>
-                )}
+                  <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white/60 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      <Globe2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      {t('bridge_funnel_option_title')}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                      {t('bridge_funnel_option_desc')}
+                    </p>
+                    {!tunnel || tunnel.installed ? (
+                      <button
+                        onClick={() => void handleTunnelEnable()}
+                        disabled={busy === 'tunnel'}
+                        className={`w-full ${ghostBtn}`}
+                      >
+                        {busy === 'tunnel' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Radio className="h-3.5 w-3.5" />
+                        )}
+                        {t('bridge_step2_funnel_cta')}
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-400/80">
+                          {t('bridge_step2_no_tailscale')}
+                        </p>
+                        <button
+                          onClick={() => void api.openExternalUrl(TAILSCALE_DOWNLOAD_URL)}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {t('bridge_step2_install_tailscale')}
+                          <ExternalLink className="h-3 w-3 opacity-70" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
 
-            {activationUrl && (
+            {effectiveActivationUrl && (
               <button
-                onClick={() => void api.openExternalUrl(activationUrl)}
+                onClick={() => void api.openExternalUrl(effectiveActivationUrl)}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-2 text-xs text-amber-700 hover:bg-amber-500/[0.12] dark:text-amber-400"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -769,6 +918,26 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
             {tunnelReady ? (
               <div className="space-y-2">
+                {provider === 'cloudflared_quick' && (
+                  <div className="space-y-2 rounded-xl border border-blue-500/25 bg-blue-500/[0.06] px-3 py-2.5">
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
+                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      {t('bridge_quick_tunnel_active_note')}
+                    </p>
+                    <button
+                      onClick={() => void handleQuickTunnelStop()}
+                      disabled={busy === 'quick-tunnel'}
+                      className={ghostBtn}
+                    >
+                      {busy === 'quick-tunnel' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Power className="h-3.5 w-3.5" />
+                      )}
+                      {t('bridge_quick_tunnel_stop')}
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2.5">
                   <Globe2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span className="min-w-0 flex-1 select-all truncate font-mono text-xs text-emerald-800 dark:text-emerald-300">
@@ -788,6 +957,22 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                   >
                     {busy === 'probe' ? <Loader2 className="h-3 w-3 animate-spin" /> : t('bridge_step2_test')}
                   </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone="info">{providerLabel}</Badge>
+                  {health && (
+                    <Badge tone={healthTone}>
+                      {(healthState === 'reconnecting' || healthState === 'warming') && (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      )}
+                      {healthLabel}
+                    </Badge>
+                  )}
+                  {health?.last_error && healthState !== 'healthy' && healthState !== 'warming' && (
+                    <span className="truncate text-[11px] text-rose-600 dark:text-rose-400">
+                      {health.last_error}
+                    </span>
+                  )}
                 </div>
                 <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-500">
                   <Sparkles className="h-3 w-3 shrink-0" />
@@ -1108,7 +1293,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
         {showAdvanced && (
           <div className="space-y-3 border-t border-slate-200/70 px-4 py-3 dark:border-white/[0.06]">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div className="flex items-center justify-between rounded-xl border border-slate-200/80 px-3 py-2.5 dark:border-white/[0.08]">
                 <div>
                   <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
@@ -1139,13 +1324,32 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                   onChange={(v) => void handleAutoTunnel(v)}
                 />
               </div>
+              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 px-3 py-2.5 dark:border-white/[0.08]">
+                <div>
+                  <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
+                    {t('bridge_health_watch')}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-500">
+                    {t('bridge_health_watch_desc')}
+                  </div>
+                </div>
+                <Toggle
+                  checked={config?.health_watch_enabled ?? true}
+                  disabled={busy === 'health-watch'}
+                  onChange={(v) => void handleHealthWatch(v)}
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 px-3 py-2.5 dark:border-white/[0.08]">
               <Radio className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
               <div className="min-w-0 flex-1">
-                <span className="text-xs text-slate-700 dark:text-zinc-200">{t('bridge_public_base')}</span>
-                <span className="ml-2 truncate font-mono text-[11px] text-slate-400 dark:text-zinc-600">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-slate-700 dark:text-zinc-200">{t('bridge_public_base')}</span>
+                  <Badge tone={tunnelReady ? 'ok' : 'off'}>{providerLabel}</Badge>
+                  {tunnelReady && health && <Badge tone={healthTone}>{healthLabel}</Badge>}
+                </div>
+                <span className="truncate font-mono text-[11px] text-slate-400 dark:text-zinc-600">
                   {publicBase || '—'}
                 </span>
                 {tunnel?.funnel_target && (
@@ -1154,6 +1358,12 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                   </div>
                 )}
               </div>
+              {provider === 'cloudflared_quick' && (
+                <button onClick={() => void handleQuickTunnelStop()} disabled={busy === 'quick-tunnel'} className={ghostBtn}>
+                  {busy === 'quick-tunnel' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
+                  {t('bridge_quick_tunnel_stop')}
+                </button>
+              )}
               {tunnel?.funnel_active ? (
                 <button onClick={() => void handleTunnelDisable()} disabled={busy === 'tunnel'} className={ghostBtn}>
                   {busy === 'tunnel' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Radio className="h-3.5 w-3.5" />}

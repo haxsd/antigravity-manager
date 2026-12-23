@@ -44,12 +44,14 @@ import {
 } from '../components/common/QuotaMatrixBar';
 import { AddAccountDialog } from '../components/accounts/AddAccountDialog';
 import {
+  getAccountChannelStatus,
   getAccountTier,
   getValidationBlockedLabelKey,
   isAccountAbnormal,
   isLocationUnsupportedReason,
   isValidationBlockActive,
   tierSortWeight,
+  type AccountChannelStatus,
 } from '../utils/accountStatus';
 
 export type SortMode = 'health_default' | 'name_asc' | 'tier_desc' | 'custom';
@@ -70,6 +72,7 @@ export interface AccountItem {
   email: string;
   alias: string;
   tier: 'PLUS' | 'PRO' | 'FREE' | 'ULTRA' | 'ENTERPRISE';
+  channelStatus: AccountChannelStatus;
   tags: string[];
   activeHosts: HostTarget[];
   geminiQuota?: ModelGroupQuota;
@@ -356,6 +359,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
 
           // 真实订阅等级判定：直接复用 Antigravity Tools getAccountTier
           const tier = getAccountTier(acc);
+          const channelStatus = getAccountChannelStatus(acc);
 
           // 真实异常/禁用状态判定：直接复用 Antigravity Tools isAccountAbnormal / isValidationBlockActive
           const isBanned = Boolean(acc.banned);
@@ -480,6 +484,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
             email: acc.email,
             alias: acc.name && acc.name.trim() ? acc.name : acc.email.split('@')[0],
             tier,
+            channelStatus,
             tags: acc.tags || [],
             activeHosts: activeHostsList,
             isAbnormal,
@@ -1710,6 +1715,36 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                             {acc.tier}
                           </span>
 
+                          {/* 通道形态徽标：双通道 / Unified / 旧版(点击补授 Unified) */}
+                          {acc.channelStatus === 'dual' && (
+                            <span
+                              className="px-1 py-0 text-[8px] font-bold rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-700/50 shrink-0"
+                              title={tUi(lang, 'channel_dual_tooltip')}
+                            >
+                              {tUi(lang, 'channel_badge_dual')}
+                            </span>
+                          )}
+                          {acc.channelStatus === 'unified' && (
+                            <span
+                              className="px-1 py-0 text-[8px] font-bold rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-700/50 shrink-0"
+                              title={tUi(lang, 'channel_unified_tooltip')}
+                            >
+                              {tUi(lang, 'channel_badge_unified')}
+                            </span>
+                          )}
+                          {acc.channelStatus === 'legacy' && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveModal({ type: 'oauth', account: acc });
+                              }}
+                              className="px-1 py-0 text-[8px] font-bold rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-700/50 hover:bg-amber-200 dark:hover:bg-amber-800/50 shrink-0 cursor-pointer"
+                              title={tUi(lang, 'channel_legacy_tooltip')}
+                            >
+                              {tUi(lang, 'channel_badge_legacy')}
+                            </button>
+                          )}
+
                           {/* 复制账号 Refresh Token (RT) */}
                           <button
                             onClick={() => handleCopyRefreshToken(acc.id)}
@@ -2087,6 +2122,36 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                       >
                         {acc.tier}
                       </span>
+
+                      {/* 通道形态徽标：双通道 / Unified / 旧版(点击补授 Unified) */}
+                      {acc.channelStatus === 'dual' && (
+                        <span
+                          className="px-1 py-0 text-[8px] font-bold rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-700/50 shrink-0"
+                          title={tUi(lang, 'channel_dual_tooltip')}
+                        >
+                          {tUi(lang, 'channel_badge_dual')}
+                        </span>
+                      )}
+                      {acc.channelStatus === 'unified' && (
+                        <span
+                          className="px-1 py-0 text-[8px] font-bold rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-700/50 shrink-0"
+                          title={tUi(lang, 'channel_unified_tooltip')}
+                        >
+                          {tUi(lang, 'channel_badge_unified')}
+                        </span>
+                      )}
+                      {acc.channelStatus === 'legacy' && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveModal({ type: 'oauth', account: acc });
+                          }}
+                          className="px-1 py-0 text-[8px] font-bold rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-700/50 hover:bg-amber-200 dark:hover:bg-amber-800/50 shrink-0 cursor-pointer"
+                          title={tUi(lang, 'channel_legacy_tooltip')}
+                        >
+                          {tUi(lang, 'channel_badge_legacy')}
+                        </button>
+                      )}
 
                       {/* 快捷复制 RT */}
                       <button

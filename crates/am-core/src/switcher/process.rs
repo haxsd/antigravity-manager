@@ -720,10 +720,81 @@ impl SwitchEngine {
         Self::invalidate_active_hosts_cache();
     }
 
+    /// 从当前运行中的主进程按严格白名单采集需要保留的启动参数（如 `--remote-debugging-port`、`--user-data-dir`）
+    fn collect_inherited_launch_args(app_name: &str) -> Vec<String> {
+        let is_ide = app_name.contains("IDE");
+        let mut sys = System::new();
+        Self::refresh_processes_minimal(&mut sys, false);
+
+        for process in sys.processes().values() {
+            let name = process.name().to_string_lossy().to_lowercase();
+            let exe = process
+                .exe()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let cmd: Vec<String> = process
+                .cmd()
+                .iter()
+                .map(|s| s.to_string_lossy().to_string())
+                .collect();
+            if cmd.is_empty() {
+                continue;
+            }
+
+            let cmd_joined = cmd.join(" ");
+            let is_target = if is_ide {
+                (is_antigravity_ide_str(&name) || is_antigravity_ide_str(&exe))
+                    && !Self::is_manager_or_tools_process(
+                        process.pid().as_u32(),
+                        &name,
+                        &exe,
+                        &cmd_joined,
+                    )
+                    && !Self::is_helper_process(&name, &cmd_joined, &exe)
+            } else {
+                Self::is_classic_process(process.pid().as_u32(), &name, &exe, &cmd_joined)
+                    && !Self::is_helper_process(&name, &cmd_joined, &exe)
+            };
+            if !is_target {
+                continue;
+            }
+
+            // 排除 Electron Renderer/GPU/Helper 等子进程与管理器/工具自身
+            if name.contains("helper")
+                || exe.contains("helper")
+                || cmd.iter().any(|arg| arg.starts_with("--type="))
+                || Self::is_manager_or_tools_process(
+                    process.pid().as_u32(),
+                    &name,
+                    &exe,
+                    &cmd_joined,
+                )
+            {
+                continue;
+            }
+
+            let extracted = extract_allowlisted_launch_args(&cmd);
+            if !extracted.is_empty() {
+                return extracted;
+            }
+        }
+        Vec::new()
+    }
+
     /// 跨平台优雅激活/唤起目标应用窗口至前台 (冷启动或前台聚焦，自动回收子进程防止 `<defunct>` 僵尸)
     pub(super) fn application_launcher(
         app_name: &'static str,
     ) -> Result<impl FnOnce() -> Result<()>> {
+        let inherited_args = Self::collect_inherited_launch_args(app_name);
+        let mut configured_args = crate::config::AppConfig::load().launch_args;
+        if let Ok(env_args) = std::env::var("AM_LAUNCH_ARGS") {
+            let parsed: Vec<String> = env_args.split_whitespace().map(|s| s.to_string()).collect();
+            if !parsed.is_empty() {
+                configured_args = parsed;
+            }
+        }
+        let launch_args = merge_launch_args(inherited_args, configured_args);
+
         #[cfg(windows)]
         let executable = {
             let _ = app_name;
@@ -739,7 +810,8 @@ impl SwitchEngine {
                 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
                 let mut cmd = std::process::Command::new(executable);
-                cmd.env_remove("ELECTRON_RUN_AS_NODE")
+                cmd.args(&launch_args)
+                    .env_remove("ELECTRON_RUN_AS_NODE")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -748,7 +820,7 @@ impl SwitchEngine {
                 cmd.spawn()?;
             }
             #[cfg(not(windows))]
-            Self::activate_application(app_name, endpoint.as_deref());
+            Self::activate_application(app_name, endpoint.as_deref(), &launch_args);
             Ok(())
         })
     }
@@ -776,7 +848,7 @@ impl SwitchEngine {
     }
 
     #[cfg(not(windows))]
-    fn activate_application(app_name: &str, endpoint: Option<&str>) {
+    fn activate_application(app_name: &str, endpoint: Option<&str>, launch_args: &[String]) {
         #[cfg(target_os = "macos")]
         {
             let is_ide = app_name.contains("IDE");
@@ -784,6 +856,7 @@ impl SwitchEngine {
                 if let Some(exe) = Self::find_macos_app_executable(app_name) {
                     let mut direct = std::process::Command::new(exe);
                     direct
+                        .args(launch_args)
                         .env_remove("ELECTRON_RUN_AS_NODE")
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
@@ -809,6 +882,9 @@ impl SwitchEngine {
                 cmd.env_remove("ELECTRON_RUN_AS_NODE");
                 Self::apply_executor_env(&mut cmd, endpoint);
                 cmd.arg("-a").arg(target_bundle);
+                if !launch_args.is_empty() {
+                    cmd.arg("--args").args(launch_args);
+                }
                 crate::runtime::spawn_and_reap(cmd);
             }
 
@@ -828,11 +904,17 @@ impl SwitchEngine {
             // 使用位置参数 `$1` 安全后台脱钩，1ms 内同步回收 `sh`，由 init 接管长期运行的 GUI 进程（零僵尸、零线程滞留）
             let bin = app_name.to_lowercase();
             let mut cmd = std::process::Command::new("sh");
-            cmd.args(["-c", "\"$1\" >/dev/null 2>&1 &", "--", &bin])
-                .env_remove("ELECTRON_RUN_AS_NODE")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+            cmd.args([
+                "-c",
+                "bin=\"$1\"; shift; \"$bin\" \"$@\" >/dev/null 2>&1 &",
+                "--",
+                &bin,
+            ])
+            .args(launch_args)
+            .env_remove("ELECTRON_RUN_AS_NODE")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
             Self::apply_executor_env(&mut cmd, endpoint);
             let _ = cmd.status();
         }
@@ -897,6 +979,105 @@ impl SwitchEngine {
             *guard = Some((Instant::now(), status.clone()));
         }
         status
+    }
+}
+
+const INHERITED_LAUNCH_ARG_PREFIXES: &[&str] = &["--remote-debugging-port", "--user-data-dir"];
+
+/// 从主进程命令行中按白名单提取需要保留的启动参数（支持 `--flag=value` 与 `--flag value` 两种形式）
+fn extract_allowlisted_launch_args(cmd: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut i = 1; // 跳过 argv[0] 可执行文件路径
+    while i < cmd.len() {
+        let arg = cmd[i].trim();
+        for prefix in INHERITED_LAUNCH_ARG_PREFIXES {
+            if let Some(rest) = arg.strip_prefix(prefix) {
+                if rest.starts_with('=') {
+                    result.push(arg.to_string());
+                    break;
+                } else if rest.is_empty() && i + 1 < cmd.len() {
+                    result.push(format!("{}={}", prefix, cmd[i + 1].trim()));
+                    i += 1;
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    result
+}
+
+/// 合并自动继承参数与显式配置参数，显式配置优先并按 flag 名称去重
+fn merge_launch_args(inherited: Vec<String>, configured: Vec<String>) -> Vec<String> {
+    let flag_key =
+        |arg: &str| -> String { arg.split('=').next().unwrap_or(arg).trim().to_string() };
+
+    let configured_clean: Vec<String> = configured
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let configured_keys: std::collections::HashSet<String> = configured_clean
+        .iter()
+        .filter(|a| a.starts_with("--"))
+        .map(|a| flag_key(a))
+        .collect();
+
+    let mut merged: Vec<String> = inherited
+        .into_iter()
+        .filter(|a| !configured_keys.contains(&flag_key(a)))
+        .collect();
+
+    for arg in configured_clean {
+        if !merged.contains(&arg) {
+            merged.push(arg);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod launch_args_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_allowlisted_flags_only() {
+        let cmd = vec![
+            "/Applications/Antigravity.app/Contents/MacOS/Antigravity".to_string(),
+            "--remote-debugging-port=9222".to_string(),
+            "--type=renderer".to_string(),
+            "--user-data-dir".to_string(),
+            "/tmp/ag-profile".to_string(),
+            "--enable-crashpad".to_string(),
+        ];
+        assert_eq!(
+            extract_allowlisted_launch_args(&cmd),
+            vec![
+                "--remote-debugging-port=9222".to_string(),
+                "--user-data-dir=/tmp/ag-profile".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn configured_args_override_inherited_by_flag_key() {
+        let inherited = vec![
+            "--remote-debugging-port=9222".to_string(),
+            "--user-data-dir=/tmp/a".to_string(),
+        ];
+        let configured = vec![
+            "--remote-debugging-port=9333".to_string(),
+            "--lang=en".to_string(),
+        ];
+        assert_eq!(
+            merge_launch_args(inherited, configured),
+            vec![
+                "--user-data-dir=/tmp/a".to_string(),
+                "--remote-debugging-port=9333".to_string(),
+                "--lang=en".to_string(),
+            ]
+        );
     }
 }
 

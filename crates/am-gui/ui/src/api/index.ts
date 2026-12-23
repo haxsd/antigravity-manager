@@ -62,6 +62,8 @@ export interface TokenInfo {
   project_id?: string;
   is_gcp_tos?: boolean;
   oauth_client_key?: string;
+  channel_keys?: string[];
+  unified_compatible?: boolean;
 }
 
 export interface BackendAccount {
@@ -149,6 +151,7 @@ export interface AppConfig {
   update?: UpdateConfig;
   bridge?: BridgeConfig;
   executor?: ExecutorConfig;
+  launch_args?: string[];
 }
 
 export type ExecutorProtocol = 'openai-chat' | 'openai-responses' | 'anthropic';
@@ -217,6 +220,7 @@ export interface BridgeConfig {
   auto_start_with_app: boolean;
   auto_tunnel_funnel: boolean;
   public_url_override?: string | null;
+  health_watch_enabled?: boolean;
 }
 
 export interface BridgeStatus {
@@ -230,6 +234,9 @@ export interface BridgeStatus {
   mcp_endpoint?: string | null;
   active_grants: number;
   error?: string | null;
+  tunnel_provider?: BridgeTunnelProvider | string;
+  tunnel_health?: BridgeTunnelHealth;
+  quick_tunnel?: BridgeQuickTunnelStatus;
 }
 
 export interface BridgePairingCode {
@@ -282,6 +289,45 @@ export interface BridgeTunnelStatus {
   public_url?: string | null;
   funnel_active: boolean;
   funnel_target?: string | null;
+}
+
+export type BridgeTunnelProvider =
+  | 'none'
+  | 'tailscale_funnel'
+  | 'cloudflared_quick'
+  | 'manual_override';
+
+export interface BridgeTunnelHealth {
+  state: 'idle' | 'warming' | 'healthy' | 'degraded' | 'reconnecting' | 'offline' | string;
+  provider: BridgeTunnelProvider | string;
+  public_url?: string | null;
+  last_checked_at?: number | null;
+  last_ok_at?: number | null;
+  latency_ms?: number | null;
+  consecutive_failures: number;
+  reconnect_attempts: number;
+  last_reconnect_at?: number | null;
+  last_error?: string | null;
+  activation_url?: string | null;
+  grace_until?: number | null;
+}
+
+export interface BridgeQuickTunnelStatus {
+  installed: boolean;
+  managed_bin_path?: string | null;
+  running: boolean;
+  downloading: boolean;
+  public_url?: string | null;
+  target_port?: number | null;
+  error?: string | null;
+}
+
+export interface BridgeStartQuickTunnelResult {
+  ok: boolean;
+  public_url?: string | null;
+  downloaded: boolean;
+  message: string;
+  status: BridgeQuickTunnelStatus;
 }
 
 export interface BridgeEnableFunnelResult {
@@ -1041,6 +1087,57 @@ export const api = {
     return invokeTauri<string>('bridge_disable_funnel');
   },
 
+  async bridgeDetectQuickTunnel(): Promise<BridgeQuickTunnelStatus> {
+    if (!isTauri()) {
+      return {
+        installed: false,
+        managed_bin_path: null,
+        running: false,
+        downloading: false,
+        public_url: null,
+        target_port: null,
+        error: null,
+      };
+    }
+    return invokeTauri<BridgeQuickTunnelStatus>('bridge_detect_quick_tunnel');
+  },
+
+  async bridgeStartQuickTunnel(): Promise<BridgeStartQuickTunnelResult> {
+    if (!isTauri()) {
+      return {
+        ok: false,
+        public_url: null,
+        downloaded: false,
+        message: '仅桌面端可用',
+        status: {
+          installed: false,
+          managed_bin_path: null,
+          running: false,
+          downloading: false,
+          public_url: null,
+          target_port: null,
+          error: '仅桌面端可用',
+        },
+      };
+    }
+    return invokeTauri<BridgeStartQuickTunnelResult>('bridge_start_quick_tunnel');
+  },
+
+  async bridgeStopQuickTunnel(): Promise<BridgeQuickTunnelStatus> {
+    if (!isTauri()) {
+      return {
+        installed: false,
+        managed_bin_path: null,
+        running: false,
+        downloading: false,
+        public_url: null,
+        target_port: null,
+        error: null,
+      };
+    }
+    return invokeTauri<BridgeQuickTunnelStatus>('bridge_stop_quick_tunnel');
+  },
+
   async bridgeProbePublic(baseUrl?: string | null): Promise<BridgePublicProbeResult> {
     if (!isTauri()) return { reachable: false, status_code: null, latency_ms: null, error: '仅桌面端可用' };
     return invokeTauri<BridgePublicProbeResult>('bridge_probe_public', {
@@ -1223,6 +1320,7 @@ let MOCK_BRIDGE_CONFIG: BridgeConfig = {
   auto_start_with_app: true,
   auto_tunnel_funnel: false,
   public_url_override: null,
+  health_watch_enabled: true,
 };
 
 let MOCK_BRIDGE_STATUS: BridgeStatus = {
@@ -1236,4 +1334,28 @@ let MOCK_BRIDGE_STATUS: BridgeStatus = {
   mcp_endpoint: null,
   active_grants: 0,
   error: null,
+  tunnel_provider: 'none',
+  tunnel_health: {
+    state: 'idle',
+    provider: 'none',
+    public_url: null,
+    last_checked_at: null,
+    last_ok_at: null,
+    latency_ms: null,
+    consecutive_failures: 0,
+    reconnect_attempts: 0,
+    last_reconnect_at: null,
+    last_error: null,
+    activation_url: null,
+    grace_until: null,
+  },
+  quick_tunnel: {
+    installed: false,
+    managed_bin_path: null,
+    running: false,
+    downloading: false,
+    public_url: null,
+    target_port: null,
+    error: null,
+  },
 };

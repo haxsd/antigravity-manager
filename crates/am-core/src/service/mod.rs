@@ -115,53 +115,95 @@ impl CoreDaemonService {
         let refresh_lock = crate::account_refresh_lock(&account.id);
         let _refresh_guard = refresh_lock.lock().await;
         let now = chrono::Utc::now().timestamp();
-        let expiry = account.token.expiry_timestamp.unwrap_or(0);
+        let mut any_refreshed = false;
 
-        // 如果距离过期还有 5 分钟以上且 access_token 不为空，无需刷新
-        if !account.token.access_token.trim().is_empty() && (expiry - now) > 300 {
-            return Ok(false);
+        let primary_expiry = account.token.expiry_timestamp.unwrap_or(0);
+        if account.token.access_token.trim().is_empty() || (primary_expiry - now) <= 300 {
+            if account.token.refresh_token.trim().is_empty() {
+                anyhow::bail!("Account {} has no refresh_token", account.email);
+            }
+            info!(
+                "Access token expired or expiring soon for {}, refreshing...",
+                account.email
+            );
+            match oauth
+                .refresh_access_token_with_client(
+                    &account.token.refresh_token,
+                    account.token.oauth_client_key.as_deref(),
+                )
+                .await
+            {
+                Ok(new_token) => {
+                    account.token.access_token = new_token.access_token;
+                    account.token.expires_in = new_token.expires_in;
+                    account.token.expiry_timestamp = new_token.expiry_timestamp;
+                    if new_token.token_type.is_some() {
+                        account.token.token_type = new_token.token_type;
+                    }
+                    if new_token.id_token.is_some() {
+                        account.token.id_token = new_token.id_token;
+                    }
+                    if !new_token.refresh_token.trim().is_empty() {
+                        account.token.refresh_token = new_token.refresh_token;
+                    }
+                    any_refreshed = true;
+                    info!("Successfully refreshed access token for {}", account.email);
+                }
+                Err(e) => {
+                    warn!(
+                        "Failed to refresh access token for {}: {}",
+                        account.email, e
+                    );
+                    return Err(e);
+                }
+            }
         }
 
-        // 需要刷新 AT
-        if account.token.refresh_token.trim().is_empty() {
-            anyhow::bail!("Account {} has no refresh_token", account.email);
+        // 顺带保活双通道中即将过期或为空的子通道令牌（失败不阻塞主流程）
+        if let Some(channels) = account.token.channel_tokens.as_mut() {
+            for (ch_key, ch_tok) in channels.iter_mut() {
+                if ch_tok.refresh_token.trim().is_empty() {
+                    continue;
+                }
+                let ch_expiry = ch_tok.expiry_timestamp.unwrap_or(0);
+                let needs_refresh =
+                    ch_tok.access_token.trim().is_empty() || (ch_expiry - now) <= 300;
+                if needs_refresh {
+                    match oauth
+                        .refresh_access_token_with_client(
+                            &ch_tok.refresh_token,
+                            Some(ch_key.as_str()),
+                        )
+                        .await
+                    {
+                        Ok(new_tok) => {
+                            ch_tok.access_token = new_tok.access_token;
+                            ch_tok.expires_in = new_tok.expires_in;
+                            ch_tok.expiry_timestamp = new_tok.expiry_timestamp;
+                            if new_tok.id_token.is_some() {
+                                ch_tok.id_token = new_tok.id_token;
+                            }
+                            if !new_tok.refresh_token.trim().is_empty() {
+                                ch_tok.refresh_token = new_tok.refresh_token;
+                            }
+                            any_refreshed = true;
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Failed to refresh channel token '{}' for {}: {}",
+                                ch_key, account.email, e
+                            );
+                        }
+                    }
+                }
+            }
         }
 
-        info!(
-            "Access token expired or expiring soon for {}, refreshing...",
-            account.email
-        );
-        match oauth
-            .refresh_access_token_with_client(
-                &account.token.refresh_token,
-                account.token.oauth_client_key.as_deref(),
-            )
-            .await
-        {
-            Ok(new_token) => {
-                account.token.access_token = new_token.access_token;
-                account.token.expires_in = new_token.expires_in;
-                account.token.expiry_timestamp = new_token.expiry_timestamp;
-                if new_token.token_type.is_some() {
-                    account.token.token_type = new_token.token_type;
-                }
-                if new_token.id_token.is_some() {
-                    account.token.id_token = new_token.id_token;
-                }
-                if !new_token.refresh_token.trim().is_empty() {
-                    account.token.refresh_token = new_token.refresh_token;
-                }
-                storage.save_account(account)?;
-                info!("Successfully refreshed access token for {}", account.email);
-                Ok(true)
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to refresh access token for {}: {}",
-                    account.email, e
-                );
-                Err(e)
-            }
+        if any_refreshed {
+            storage.save_account(account)?;
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 
@@ -527,14 +569,16 @@ impl CoreDaemonService {
             match result {
                 crate::quota::QuotaFetchResult::Success(mut summary) => {
                     self.clear_rate_limited(&acc.email);
-                    if summary.subscription_tier.is_none() {
-                        summary.subscription_tier = fetched_tier.or_else(|| {
-                            acc.quota.as_ref().and_then(|q| q.subscription_tier.clone())
-                        });
+                    if let Some(t) = fetched_tier {
+                        summary.subscription_tier = Some(t);
+                    } else if summary.subscription_tier.is_none() {
+                        summary.subscription_tier =
+                            acc.quota.as_ref().and_then(|q| q.subscription_tier.clone());
                     }
-                    if summary.raw_tier.is_none() {
-                        summary.raw_tier = fetched_raw_tier
-                            .or_else(|| acc.quota.as_ref().and_then(|q| q.raw_tier.clone()));
+                    if let Some(rt) = fetched_raw_tier {
+                        summary.raw_tier = Some(rt);
+                    } else if summary.raw_tier.is_none() {
+                        summary.raw_tier = acc.quota.as_ref().and_then(|q| q.raw_tier.clone());
                     }
                     if acc.token.oauth_client_key.as_deref()
                         == Some(crate::auth::BUILTIN_GCP_CLIENT_KEY)
@@ -547,10 +591,11 @@ impl CoreDaemonService {
                             Some(crate::auth::BUILTIN_UNIFIED_CLIENT_KEY.to_string());
                         acc.token.is_gcp_tos = Some(false);
                     }
-                    acc.quota = Some(summary);
                     if let Some(p) = pid {
                         acc.token.project_id = Some(p);
                     }
+                    acc.token.normalize_consumer_unified_client();
+                    acc.quota = Some(summary);
                     let disabled_lower = acc
                         .disabled_reason
                         .as_deref()

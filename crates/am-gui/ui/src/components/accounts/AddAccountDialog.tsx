@@ -35,7 +35,7 @@ export function AddAccountDialog({
   const [activeTab, setActiveTab] = useState<'oauth' | 'token' | 'import'>(
     isTauri() ? 'import' : 'token'
   );
-  const [accountType, setAccountType] = useState<'personal' | 'enterprise'>('personal');
+  const [accountType, setAccountType] = useState<'unified' | 'personal' | 'enterprise'>('unified');
   const [refreshToken, setRefreshToken] = useState('');
   const [oauthUrl, setOauthUrl] = useState('');
   const [oauthUrlCopied, setOauthUrlCopied] = useState(false);
@@ -67,6 +67,9 @@ export function AddAccountDialog({
   useEffect(() => {
     if (isOpen) {
       setActiveTab(isTauri() ? (reauthEmail ? 'oauth' : 'import') : 'token');
+      if (reauthEmail) {
+        setAccountType('unified');
+      }
       resetState();
     }
   }, [isOpen, reauthEmail]);
@@ -135,7 +138,12 @@ export function AddAccountDialog({
     if (!isOpen || !isTauri() || activeTab !== 'oauth') return;
 
     let cancelled = false;
-    const clientKey = accountType === 'enterprise' ? 'antigravity_gcp' : 'antigravity';
+    const clientKey =
+      accountType === 'enterprise'
+        ? 'antigravity_gcp'
+        : accountType === 'personal'
+        ? 'antigravity'
+        : 'antigravity_unified';
 
     api
       .prepareOAuthUrl(clientKey)
@@ -179,7 +187,12 @@ export function AddAccountDialog({
   }, [isOpen]);
   if (!isOpen) return null;
 
-  const clientKey = accountType === 'enterprise' ? 'antigravity_gcp' : 'antigravity';
+  const clientKey =
+    accountType === 'enterprise'
+      ? 'antigravity_gcp'
+      : accountType === 'personal'
+      ? 'antigravity'
+      : 'antigravity_unified';
 
   const handleClose = async () => {
     if (status === 'loading' && activeTab === 'oauth') {
@@ -442,16 +455,30 @@ export function AddAccountDialog({
           </button>
         </div>
 
-        {/* 账号类型选择：个人 vs 企业 / GCP */}
+        {/* 账号类型选择：Unified (2.40+) vs 旧个人 vs 企业 / GCP */}
         {(activeTab === 'oauth' || activeTab === 'token') && (
           <div className="flex p-1 bg-gray-100 dark:bg-zinc-900 rounded-xl mb-4 border border-gray-200/60 dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={() => {
+                setAccountType('unified');
+                setOauthUrl('');
+              }}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                accountType === 'unified'
+                  ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              {tUi(lang, 'add_acc_type_unified')}
+            </button>
             <button
               type="button"
               onClick={() => {
                 setAccountType('personal');
                 setOauthUrl('');
               }}
-              className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
                 accountType === 'personal'
                   ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -465,7 +492,7 @@ export function AddAccountDialog({
                 setAccountType('enterprise');
                 setOauthUrl('');
               }}
-              className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
                 accountType === 'enterprise'
                   ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -513,11 +540,15 @@ export function AddAccountDialog({
                   <h4 className="font-semibold text-sm text-gray-900 dark:text-zinc-100">
                     {accountType === 'enterprise'
                       ? tUi(lang, 'add_acc_oauth_enterprise_title')
+                      : accountType === 'unified'
+                      ? tUi(lang, 'add_acc_oauth_unified_title')
                       : tUi(lang, 'add_acc_oauth_recommend')}
                   </h4>
                   <p className="text-xs text-gray-500 dark:text-zinc-400 max-w-sm mx-auto leading-relaxed">
                     {accountType === 'enterprise'
                       ? tUi(lang, 'add_acc_oauth_enterprise_desc')
+                      : accountType === 'unified'
+                      ? tUi(lang, 'add_acc_oauth_unified_desc')
                       : tUi(lang, 'add_acc_oauth_desc')}
                   </p>
                 </div>

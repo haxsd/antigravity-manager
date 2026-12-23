@@ -5,8 +5,8 @@
 //! - 配置的持久化统一写入 `AppConfig.bridge`，由前端「桥接」页签驱动。
 
 use am_bridge::tunnel::{
-    detect_tailscale, disable_funnel, enable_funnel, probe_public_health, EnableFunnelResult,
-    PublicProbeResult, TunnelStatus,
+    detect_tailscale, disable_funnel, enable_funnel, EnableFunnelResult, PublicProbeResult,
+    QuickTunnelStatus, StartQuickTunnelResult, TunnelStatus,
 };
 use am_bridge::{
     AuditEntry, BridgeCheckpointDiff, BridgeCheckpointSummary, BridgeManager, BridgeStatus,
@@ -101,11 +101,33 @@ pub async fn bridge_detect_tunnel(
     let port = state.status().port;
     let status = detect_tailscale(port).await?;
     if status.funnel_active {
-        if let Some(url) = status.public_url.clone() {
-            state.set_cached_public_base(Some(url));
-        }
+        state.mark_tailscale_funnel_active(status.public_url.clone());
     }
     Ok(status)
+}
+
+/// 检测零配置 cloudflared 临时隧道状态。
+#[tauri::command]
+pub fn bridge_detect_quick_tunnel(
+    state: tauri::State<'_, BridgeManager>,
+) -> CmdResult<QuickTunnelStatus> {
+    Ok(state.quick_tunnel_status())
+}
+
+/// 一键按需下载并开启零配置 cloudflared 临时隧道。
+#[tauri::command]
+pub async fn bridge_start_quick_tunnel(
+    state: tauri::State<'_, BridgeManager>,
+) -> CmdResult<StartQuickTunnelResult> {
+    state.start_quick_tunnel().await
+}
+
+/// 关闭零配置 cloudflared 临时隧道并终止子进程。
+#[tauri::command]
+pub async fn bridge_stop_quick_tunnel(
+    state: tauri::State<'_, BridgeManager>,
+) -> CmdResult<QuickTunnelStatus> {
+    Ok(state.stop_quick_tunnel().await)
 }
 
 /// 一键启用 Funnel（首次可能需要用户点击激活链接）。
@@ -114,11 +136,10 @@ pub async fn bridge_enable_funnel(
     state: tauri::State<'_, BridgeManager>,
 ) -> CmdResult<EnableFunnelResult> {
     let port = state.status().port;
+    let _ = state.stop_quick_tunnel().await;
     let result = enable_funnel(port).await?;
     if result.ok {
-        if let Some(url) = result.status.public_url.clone() {
-            state.set_cached_public_base(Some(url));
-        }
+        state.mark_tailscale_funnel_active(result.status.public_url.clone());
     }
     Ok(result)
 }
@@ -127,7 +148,7 @@ pub async fn bridge_enable_funnel(
 #[tauri::command]
 pub async fn bridge_disable_funnel(state: tauri::State<'_, BridgeManager>) -> CmdResult<String> {
     let text = disable_funnel().await?;
-    state.set_cached_public_base(None);
+    state.clear_tailscale_funnel();
     Ok(text)
 }
 
@@ -137,14 +158,7 @@ pub async fn bridge_probe_public(
     state: tauri::State<'_, BridgeManager>,
     base_url: Option<String>,
 ) -> CmdResult<PublicProbeResult> {
-    let target = base_url
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| state.status().public_base_url);
-    let Some(url) = target else {
-        return Err("尚未检测到公网地址，请先启用 Tailscale Funnel".to_string());
-    };
-    Ok(probe_public_health(&url).await)
+    state.probe_public_now(base_url).await
 }
 
 /// 操作审计日志（倒序）。

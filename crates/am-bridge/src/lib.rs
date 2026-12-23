@@ -25,7 +25,10 @@ pub use state::{
     BridgeError, BridgeManager, BridgeStatus, PairingCode, PublicBaseUrl, ServerHandle,
 };
 pub use store::{AuditEntry, OAuthGrant, PairingCodeRecord};
-pub use tunnel::{EnableFunnelResult, PublicProbeResult, TunnelStatus};
+pub use tunnel::{
+    EnableFunnelResult, PublicProbeResult, QuickTunnelStatus, StartQuickTunnelResult,
+    TunnelHealthSnapshot, TunnelProvider, TunnelStatus,
+};
 
 // 便于宿主（am-gui）直接引用命令层数据结构，避免重复定义。
 pub use checkpoint::CheckpointDiff as BridgeCheckpointDiff;

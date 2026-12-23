@@ -38,6 +38,23 @@ fn serialize_f64_as_i32<S: Serializer>(val: &f64, s: S) -> Result<S::Ok, S::Erro
     s.serialize_i32(val.round().clamp(0.0, 100.0) as i32)
 }
 
+/// 按 OAuth 通道存储的凭证快照（用于同一邮箱兼容新旧客户端通道）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChannelTokenInfo {
+    pub access_token: String,
+    pub refresh_token: String,
+    #[serde(default, serialize_with = "serialize_expires_in")]
+    pub expires_in: Option<i64>,
+    #[serde(default, serialize_with = "serialize_token_type")]
+    pub token_type: Option<String>,
+    #[serde(default, serialize_with = "serialize_i64_or_zero")]
+    pub expiry_timestamp: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    #[serde(default, serialize_with = "serialize_bool_or_false")]
+    pub is_gcp_tos: Option<bool>,
+}
+
 /// OAuth 令牌信息
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TokenInfo {
@@ -57,6 +74,123 @@ pub struct TokenInfo {
     pub oauth_client_key: Option<String>,
     #[serde(default, serialize_with = "serialize_bool_or_false")]
     pub is_gcp_tos: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_tokens: Option<std::collections::HashMap<String, ChannelTokenInfo>>,
+}
+
+impl TokenInfo {
+    /// 将误标为 `antigravity_gcp` / `is_gcp_tos = true` 的消费级 Unified 账号（project_id == "aicode-consumers"）
+    /// 归一化为 `antigravity_unified` / `is_gcp_tos = false`；保留真实企业 GCP 项目与独立通道凭证。
+    pub fn normalize_consumer_unified_client(&mut self) -> bool {
+        let is_consumer = self
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| p == "aicode-consumers");
+        if !is_consumer {
+            return false;
+        }
+        let mut changed = false;
+        if self.oauth_client_key.as_deref() == Some("antigravity_gcp") {
+            self.oauth_client_key = Some("antigravity_unified".to_string());
+            changed = true;
+        }
+        if self.is_gcp_tos == Some(true)
+            && self.oauth_client_key.as_deref() == Some("antigravity_unified")
+        {
+            self.is_gcp_tos = Some(false);
+            changed = true;
+        }
+        if let Some(ref mut channels) = self.channel_tokens {
+            let move_gcp_slot = channels
+                .get("antigravity_gcp")
+                .is_some_and(|c| c.refresh_token == self.refresh_token);
+            if move_gcp_slot {
+                if let Some(mut slot) = channels.remove("antigravity_gcp") {
+                    slot.is_gcp_tos = Some(false);
+                    channels
+                        .entry("antigravity_unified".to_string())
+                        .or_insert(slot);
+                    changed = true;
+                }
+            }
+            if let Some(unified_slot) = channels.get_mut("antigravity_unified") {
+                if unified_slot.is_gcp_tos == Some(true)
+                    && unified_slot.refresh_token == self.refresh_token
+                {
+                    unified_slot.is_gcp_tos = Some(false);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// 汇总主令牌与双通道中已存在的 OAuth 通道 key（去重并按字母序排序）
+    pub fn normalized_channel_keys(&self) -> Vec<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        if let Some(key) = self
+            .oauth_client_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            keys.insert(key.to_ascii_lowercase());
+        }
+        if let Some(ref channels) = self.channel_tokens {
+            for key in channels.keys() {
+                let trimmed = key.trim();
+                if !trimmed.is_empty() {
+                    keys.insert(trimmed.to_ascii_lowercase());
+                }
+            }
+        }
+        keys.into_iter().collect()
+    }
+
+    /// 账号是否兼容 Antigravity 2.40+ Unified 槽位（避免 1h 续期 unauthorized_client 退登）
+    pub fn is_unified_compatible(&self) -> bool {
+        let is_unified_key = |key: &str| {
+            let k = key.trim().to_ascii_lowercase();
+            k == crate::auth::BUILTIN_UNIFIED_CLIENT_KEY
+                || k == crate::auth::BUILTIN_GCP_CLIENT_KEY
+                || k.contains("unified")
+                || k.contains("gcp")
+                || k.contains("vertex")
+        };
+        if self.oauth_client_key.as_deref().is_some_and(is_unified_key) {
+            return true;
+        }
+        if self
+            .channel_tokens
+            .as_ref()
+            .is_some_and(|m| m.keys().any(|k| is_unified_key(k)))
+        {
+            return true;
+        }
+        if let Some(id_token) = self.id_token.as_deref() {
+            use base64::{engine::general_purpose, Engine as _};
+            if let Some(payload) = id_token.trim().split('.').nth(1) {
+                let decoded = general_purpose::URL_SAFE_NO_PAD
+                    .decode(payload.trim_end_matches('='))
+                    .or_else(|_| general_purpose::URL_SAFE.decode(payload))
+                    .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(payload))
+                    .or_else(|_| general_purpose::STANDARD.decode(payload));
+                if let Ok(bytes) = decoded {
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                        if val
+                            .get("azp")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|azp| azp == crate::auth::GCP_CLIENT_ID)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 /// 账号实体 (存储在 ~/.antigravity_tools/accounts/<id>.json)
@@ -174,6 +308,10 @@ pub struct TokenView {
     pub oauth_client_key: Option<String>,
     #[serde(default, serialize_with = "serialize_bool_or_false")]
     pub is_gcp_tos: Option<bool>,
+    #[serde(default)]
+    pub channel_keys: Vec<String>,
+    #[serde(default)]
+    pub unified_compatible: bool,
 }
 
 impl From<&TokenInfo> for TokenView {
@@ -186,6 +324,8 @@ impl From<&TokenInfo> for TokenView {
             project_id: token.project_id.clone(),
             oauth_client_key: token.oauth_client_key.clone(),
             is_gcp_tos: token.is_gcp_tos,
+            channel_keys: token.normalized_channel_keys(),
+            unified_compatible: token.is_unified_compatible(),
         }
     }
 }
@@ -635,5 +775,102 @@ mod tests {
             disabled.restriction_reason().as_deref(),
             Some("invalid_grant")
         );
+    }
+
+    #[test]
+    fn normalize_consumer_unified_client_heals_misclassified_884_and_preserves_other_grants() {
+        let mut channels = std::collections::HashMap::new();
+        channels.insert(
+            "antigravity_gcp".to_string(),
+            ChannelTokenInfo {
+                access_token: "at-unified".to_string(),
+                refresh_token: "rt-unified".to_string(),
+                is_gcp_tos: Some(true),
+                ..Default::default()
+            },
+        );
+        channels.insert(
+            "antigravity".to_string(),
+            ChannelTokenInfo {
+                access_token: "at-legacy".to_string(),
+                refresh_token: "rt-legacy".to_string(),
+                is_gcp_tos: Some(false),
+                ..Default::default()
+            },
+        );
+        let mut consumer = TokenInfo {
+            access_token: "at-unified".to_string(),
+            refresh_token: "rt-unified".to_string(),
+            project_id: Some("aicode-consumers".to_string()),
+            oauth_client_key: Some("antigravity_gcp".to_string()),
+            is_gcp_tos: Some(true),
+            channel_tokens: Some(channels),
+            ..Default::default()
+        };
+        assert!(consumer.normalize_consumer_unified_client());
+        assert_eq!(
+            consumer.oauth_client_key.as_deref(),
+            Some("antigravity_unified")
+        );
+        assert_eq!(consumer.is_gcp_tos, Some(false));
+        let ch = consumer.channel_tokens.as_ref().unwrap();
+        assert!(!ch.contains_key("antigravity_gcp"));
+        assert_eq!(
+            ch.get("antigravity_unified").and_then(|c| c.is_gcp_tos),
+            Some(false)
+        );
+        assert!(ch.contains_key("antigravity"));
+
+        // 真实企业 GCP 项目不应被误伤
+        let mut enterprise = TokenInfo {
+            project_id: Some("my-corp-prod-123".to_string()),
+            oauth_client_key: Some("antigravity_gcp".to_string()),
+            is_gcp_tos: Some(true),
+            ..Default::default()
+        };
+        assert!(!enterprise.normalize_consumer_unified_client());
+        assert_eq!(
+            enterprise.oauth_client_key.as_deref(),
+            Some("antigravity_gcp")
+        );
+        assert_eq!(enterprise.is_gcp_tos, Some(true));
+    }
+
+    #[test]
+    fn token_view_exposes_channel_metadata_without_leaking_secrets() {
+        let mut channels = std::collections::HashMap::new();
+        channels.insert(
+            "antigravity_unified".to_string(),
+            ChannelTokenInfo {
+                access_token: "ya29.CHANNEL-SECRET".to_string(),
+                refresh_token: "1//CHANNEL-RT-SECRET".to_string(),
+                id_token: Some("CHANNEL-ID-SECRET".to_string()),
+                ..Default::default()
+            },
+        );
+        let token = TokenInfo {
+            access_token: "ya29.MAIN-SECRET".to_string(),
+            refresh_token: "1//MAIN-RT-SECRET".to_string(),
+            oauth_client_key: Some("antigravity".to_string()),
+            channel_tokens: Some(channels),
+            ..Default::default()
+        };
+        let view = TokenView::from(&token);
+        assert_eq!(
+            view.channel_keys,
+            vec!["antigravity", "antigravity_unified"]
+        );
+        assert!(view.unified_compatible);
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(!json.contains("CHANNEL-SECRET"));
+        assert!(!json.contains("MAIN-SECRET"));
+        assert!(!json.contains("MAIN-RT-SECRET"));
+        assert!(!json.contains("CHANNEL-RT-SECRET"));
+        assert!(!json.contains("CHANNEL-ID-SECRET"));
+
+        // 向后兼容旧 JSON（缺少新字段时默认空/false）
+        let legacy: TokenView = serde_json::from_str(r#"{"has_refresh_token":true}"#).unwrap();
+        assert!(legacy.channel_keys.is_empty());
+        assert!(!legacy.unified_compatible);
     }
 }

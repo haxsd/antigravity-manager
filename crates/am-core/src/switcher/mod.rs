@@ -215,6 +215,7 @@ mod tests {
                 id_token: Some("eyJ.test.id".to_string()),
                 oauth_client_key: None,
                 is_gcp_tos: Some(is_gcp_tos),
+                channel_tokens: None,
             }
         });
         serde_json::from_value(json).expect("valid test account")
@@ -673,7 +674,8 @@ mod tests {
         assert!(requires_unified_app_keyring(None, true, false));
         assert!(!requires_unified_app_keyring(Some("2.40.0"), false, true));
 
-        let acc = make_test_account("next@example.com", Some("proj-9"), false);
+        let mut acc = make_test_account("next@example.com", Some("proj-9"), false);
+        acc.token.oauth_client_key = Some("antigravity_unified".to_string());
         let original = serde_json::json!({
             "auth_method": "consumer",
             "unified": true,
@@ -735,8 +737,55 @@ mod tests {
             .unwrap()
             .contains("next@example.com"));
 
-        // marker 存在但槽位缺失时必须报错，不能猜测创建
-        assert!(sync_unified_with(&acc, true, false, || Ok(None), |_| Ok(())).is_err());
+        // marker 存在但槽位缺失时自动按平台格式重建
+        let rebuilt = RefCell::new(None);
+        sync_unified_with(
+            &acc,
+            true,
+            false,
+            || Ok(rebuilt.borrow().clone()),
+            |value| {
+                *rebuilt.borrow_mut() = Some(value.to_owned());
+                Ok(())
+            },
+        )
+        .expect("missing slot with marker rebuilds template");
+        let rebuilt_val = rebuilt.borrow().clone().expect("rebuilt payload");
+        #[cfg(target_os = "macos")]
+        assert!(rebuilt_val.starts_with("go-keyring-base64:"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!rebuilt_val.starts_with("go-keyring-base64:"));
+        let rebuilt_json_str = if let Some(b64) = rebuilt_val.strip_prefix("go-keyring-base64:") {
+            String::from_utf8(general_purpose::STANDARD.decode(b64).unwrap()).unwrap()
+        } else {
+            rebuilt_val.clone()
+        };
+        let rebuilt_json: serde_json::Value = serde_json::from_str(&rebuilt_json_str).unwrap();
+        assert_eq!(rebuilt_json["unified"], true);
+        assert_eq!(rebuilt_json["token"]["access_token"], "ya29.test-access");
+
+        // 双通道优先选用 channel_tokens 中的 Unified 令牌
+        let mut dual_acc = make_test_account("dual@example.com", Some("aicode-consumers"), false);
+        dual_acc.token.oauth_client_key = Some("antigravity".to_string());
+        dual_acc.token.access_token = "ya29.legacy".to_string();
+        dual_acc.token.refresh_token = "1//legacy".to_string();
+        let mut channels = std::collections::HashMap::new();
+        channels.insert(
+            "antigravity_unified".to_string(),
+            crate::types::ChannelTokenInfo {
+                access_token: "ya29.unified-ch".to_string(),
+                refresh_token: "1//unified-ch".to_string(),
+                expiry_timestamp: Some(1_950_000_000),
+                id_token: Some("unified-id".to_string()),
+                is_gcp_tos: Some(false),
+                ..Default::default()
+            },
+        );
+        dual_acc.token.channel_tokens = Some(channels);
+        let dual_updated = unified_app_payload(&original, &dual_acc).expect("dual channel payload");
+        let dual_parsed: serde_json::Value = serde_json::from_str(&dual_updated).unwrap();
+        assert_eq!(dual_parsed["token"]["access_token"], "ya29.unified-ch");
+        assert_eq!(dual_parsed["token"]["refresh_token"], "1//unified-ch");
 
         // 未知格式必须拒绝覆写
         assert!(sync_unified_with(
@@ -754,6 +803,93 @@ mod tests {
             sync_unified_with(&acc, false, false, || Ok(fake.borrow().clone()), |_| Ok(()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn file_credentials_sets_unified_flag_only_for_unified_accounts() {
+        let dir = std::env::temp_dir().join(format!("am-core-file-cred-{}", uuid::Uuid::new_v4()));
+        let mut unified = make_test_account("u@example.com", Some("aicode-consumers"), false);
+        unified.token.oauth_client_key = Some("antigravity_unified".to_string());
+        SwitchEngine::write_to_file_credentials_in_dir(&dir, &unified).expect("write unified");
+        let raw = fs::read_to_string(dir.join("jetski-standalone-oauth-token")).expect("read file");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.get("unified").and_then(|v| v.as_bool()), Some(true));
+
+        let mut legacy = make_test_account("l@example.com", None, false);
+        legacy.token.oauth_client_key = Some("antigravity".to_string());
+        SwitchEngine::write_to_file_credentials_in_dir(&dir, &legacy).expect("write legacy");
+        let raw_legacy = fs::read_to_string(dir.join("jetski-standalone-oauth-token")).unwrap();
+        let parsed_legacy: serde_json::Value = serde_json::from_str(&raw_legacy).unwrap();
+        assert!(parsed_legacy.get("unified").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_unified_secret_service_args_and_fallback_semantics() {
+        use super::keyring::unified_linux_args::{
+            lookup_args, lookup_with_fallback, store_args, store_with_fallback, LOGIN_COLLECTION,
+        };
+
+        let s_args = store_args(Some(LOGIN_COLLECTION));
+        assert_eq!(s_args[0], "store");
+        assert!(s_args.contains(&format!("--collection={}", LOGIN_COLLECTION)));
+        assert!(s_args.contains(&"service".to_string()));
+        assert!(s_args.contains(&"gemini".to_string()));
+        assert!(s_args.contains(&"username".to_string()));
+        assert!(s_args.contains(&"antigravity-unified".to_string()));
+
+        let l_args = lookup_args(None);
+        assert_eq!(l_args[0], "lookup");
+        assert!(!l_args.iter().any(|a| a.starts_with("--collection")));
+        assert!(l_args.contains(&"antigravity-unified".to_string()));
+
+        // login 命中直接返回
+        assert_eq!(
+            lookup_with_fallback(|col| match col {
+                Some(c) if c == LOGIN_COLLECTION => Ok(Some("from-login".to_string())),
+                None => Ok(Some("from-default".to_string())),
+                _ => Ok(None),
+            }),
+            Ok(Some("from-login".to_string()))
+        );
+
+        // login clean miss (Ok(None)) 时回退默认 collection
+        assert_eq!(
+            lookup_with_fallback(|col| match col {
+                Some(c) if c == LOGIN_COLLECTION => Ok(None),
+                None => Ok(Some("from-default".to_string())),
+                _ => Ok(None),
+            }),
+            Ok(Some("from-default".to_string()))
+        );
+
+        // login 操作错误直接传播，不伪装成 clean miss
+        assert_eq!(
+            lookup_with_fallback(|col| match col {
+                Some(c) if c == LOGIN_COLLECTION => Err("dbus error".to_string()),
+                None => Ok(Some("should-not-read".to_string())),
+                _ => Ok(None),
+            }),
+            Err("dbus error".to_string())
+        );
+
+        // 双写：login 失败但默认成功 → Ok(Some(warn))
+        let mut writes = Vec::new();
+        let res = store_with_fallback("secret", |col, val| {
+            writes.push((col.map(str::to_string), val.to_string()));
+            if col == Some(LOGIN_COLLECTION) {
+                Err("login fail".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(res, Ok(Some("login fail".to_string())));
+        assert_eq!(writes.len(), 2);
+
+        // 双写都失败 → Err
+        let both_fail = store_with_fallback("secret", |_, _| Err("fail".to_string()));
+        assert_eq!(both_fail, Err("fail".to_string()));
     }
 
     #[test]
