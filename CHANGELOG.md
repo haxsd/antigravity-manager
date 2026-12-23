@@ -5,6 +5,30 @@
 
 ---
 
+## v1.6.0 (2026-12-23)
+
+### 中文
+
+**2.40+ 双通道切号防 1h 退登、重启参数保留、消费级轨道自愈与远程桥接零配置临时隧道**
+
+- **2.40+ 双通道 OAuth 与防 1 小时退登**：`TokenInfo` 新增 `channel_tokens` 双通道凭证并存，切换同邮箱新旧通道不再互相覆写；配额刷新与切号前自动保活即将过期/为空的子通道令牌，活跃账号识别同步支持按子通道 RT 反查；`antigravity_unified` / `antigravity_gcp`（884 客户端）授权链接对齐原生 `flexible-api` 作用域并移除 `include_granted_scopes=true`，旧 10710 个人客户端保持不变。
+- **Unified 凭据槽位跨平台加固**：Antigravity 2.40+ 缺 `~/.gemini/antigravity-unified-session` 标志时自动补建；槽位缺失时按平台格式自动重建模板，旧通道账号切号时输出风险提醒但不阻断；补齐 Linux Secret Service（`login` collection 优先查询、双写与回退语义）；`jetski-standalone-oauth-token` 仅对 Unified 账号写入 `"unified": true`。
+- **重启保留启动参数与 `launch_args` 配置**：2.x 完整重启切号自动按白名单继承运行中的 `--remote-debugging-port` / `--user-data-dir`；`AppConfig` 新增 `launch_args`（支持设置页、`am config --launch-args` 与 `AM_LAUNCH_ARGS` 环境变量覆盖），在 Windows / macOS / Linux 启动链路全平台透传并保留执行模型环境注入。
+- **消费级轨道自愈与 Workspace Team 套餐识别**：`loadCodeAssist` 返回空项目且无套餐时自动携带 `X-Aicode-Account-Track: consumer` 重试一次；支持 `isWorkspaceUser` 判定 `ENTERPRISE` 与 `ws-gemini-teams-*-tier` 归一化（如 `TEAMS STANDARD` / `TEAMS PREMIUM`）；自动将 `project_id == "aicode-consumers"` 且误标为 `antigravity_gcp` / `is_gcp_tos: true` 的账号自愈为 `antigravity_unified` / `is_gcp_tos: false`，配额回填优先采用本次拉取的最新订阅等级。
+- **远程桥接零配置临时隧道与后台探活重连**：桥接页签新增按需下载并启动官方 `cloudflared` 建立临时 HTTPS 隧道（无需注册账号或自建反代），新增后台公网 `/health` 定期探活、启动初始预热宽限期与连续失败 3 次自动重连受管隧道，并修复 Tailscale Funnel 状态同步与激活 URL 提取。
+- **界面与 4 语言补齐**：账号管理页列表/卡片新增 `双通道` / `Unified` / `旧通道·点此补授` 徽标（点击旧通道徽标直接打开统一授权弹窗），添加账号弹窗默认推荐 Unified 通道授权；`getAccountTier` 兼容 `teams` / `ws-*` 判为 `ENTERPRISE`；中/英/日/俄 4 语言包全量补齐并修复旧键缺失。
+
+### English
+
+**Antigravity 2.40+ Dual-Channel Switch Hardening, Relaunch Argument Preservation, Consumer Track Self-Healing, and Zero-Config Bridge Quick Tunnel**
+
+- **Antigravity 2.40+ Dual-Channel OAuth & 1h Sign-Out Prevention**: `TokenInfo` now persists a `channel_tokens` map so legacy and Unified credentials for the same email coexist without overwriting each other; quota refresh and pre-switch validation keepalive expiring/empty channel tokens, and active-account detection matches against all channel refresh tokens; `antigravity_unified` / `antigravity_gcp` (884 clients) now request only the native `flexible-api` scope without `include_granted_scopes=true`, while the legacy 10710 personal client keeps its original scope.
+- **Cross-Platform Unified Slot Resilience**: automatically creates `~/.gemini/antigravity-unified-session` on 2.40+ when missing; rebuilds an empty Unified slot with platform-native template formats while warning (without blocking) on legacy-only accounts; adds Linux Secret Service support (`login` collection preferred for lookup, dual-write with clean-miss fallback); writes `"unified": true` into `jetski-standalone-oauth-token` only for Unified accounts.
+- **Relaunch Launch Args Preservation & `launch_args` Config**: full-restart switches on 2.x now inherit allowlisted `--remote-debugging-port` / `--user-data-dir` arguments from the running client; added `AppConfig.launch_args` configurable via Settings, `am config --launch-args`, or `AM_LAUNCH_ARGS` override, forwarded on Windows / macOS / Linux alongside executor environment injection.
+- **Consumer Track Self-Healing & Workspace Team Tiers**: `loadCodeAssist` retries once with `X-Aicode-Account-Track: consumer` when project and tier are empty; supports `isWorkspaceUser` → `ENTERPRISE` and `ws-gemini-teams-*-tier` normalization (`TEAMS STANDARD` / `TEAMS PREMIUM`); self-heals `aicode-consumers` accounts misclassified as `antigravity_gcp` / `is_gcp_tos: true` to `antigravity_unified` / `is_gcp_tos: false`; quota backfill now prefers freshly fetched subscription tiers.
+- **Bridge Zero-Config Quick Tunnel & Health Watch Reconnect**: added on-demand official `cloudflared` download/launch for instant ephemeral HTTPS tunnels without account signup or custom reverse proxy, background public `/health` probing with startup warm-up grace window and automatic reconnect after 3 consecutive failures, plus Tailscale Funnel status sync and activation URL extraction fixes.
+- **UI & 4-Locale Coverage**: account list/card views show `Dual` / `Unified` / `Legacy · Re-auth` channel badges (clicking a legacy badge opens the Unified re-auth dialog), and the Add Account dialog defaults to the Unified channel; `getAccountTier` recognizes `teams` / `ws-*` as `ENTERPRISE`; completed zh/en/ja/ru locale packs and filled previously missing keys.
+
 ## v1.5.1 (2026-12-21)
 
 ### 中文
