@@ -170,6 +170,10 @@ pub fn locate_target_executable() -> Option<PathBuf> {
                 }
             }
         }
+
+        if let Some(exe) = am_proxy::locate_windows_uninstall_executable() {
+            return Some(exe);
+        }
     }
 
     #[cfg(target_os = "linux")]

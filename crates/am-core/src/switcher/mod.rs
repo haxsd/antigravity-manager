@@ -901,4 +901,56 @@ mod tests {
         assert!(!SwitchEngine::should_use_hot_switch(true, Some("1.16.5")));
         assert!(SwitchEngine::should_use_hot_switch(false, Some("1.16.5")));
     }
+
+    #[test]
+    fn sync_app_storage_onboarding_file_writes_atomically_and_preserves_other_keys() {
+        let dir =
+            std::env::temp_dir().join(format!("am-core-app-storage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("app_storage.json");
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "zoomLevel": "1.1",
+                "themeMode": "dark"
+            }))
+            .unwrap(),
+        )
+        .expect("write fixture");
+
+        assert!(SwitchEngine::sync_app_storage_onboarding_file(
+            &path,
+            "user@example.com",
+            true
+        ));
+
+        let updated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(updated["zoomLevel"], "1.1");
+        assert_eq!(updated["themeMode"], "dark");
+        assert_eq!(
+            updated["agy.onboarding.lastLoginUsername"],
+            "user@example.com"
+        );
+        assert_eq!(updated["agy.onboarding.lastLoginIsGcpTos"], "true");
+        assert_eq!(
+            updated["jetski.onboarding.lastLoginUsername"],
+            "user@example.com"
+        );
+        assert_eq!(updated["jetski.onboarding.lastLoginIsGcpTos"], "true");
+        assert_eq!(updated["ide-install-wizard-shown"], "true");
+
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "unexpected temp files: {:?}",
+            leftovers
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

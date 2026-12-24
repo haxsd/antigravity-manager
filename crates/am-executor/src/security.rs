@@ -74,6 +74,7 @@ pub fn is_telemetry_path(path: &str) -> bool {
         || method.contains("clientevent")
         || method.contains("clearcut")
         || method.contains("crashreport")
+        || method == "uploadperformanceprofile"
 }
 
 /// 匹配 CloudCode / AICode 下的设置同步端点（REST + gRPC）
@@ -83,7 +84,7 @@ pub fn is_set_user_settings_path(path: &str) -> bool {
     }
     matches!(
         rpc_method_lower(path).as_str(),
-        "setusersettings" | "updateusersettings"
+        "setusersettings" | "updateusersettings" | "setcodeassistglobalusersetting"
     )
 }
 
@@ -99,6 +100,8 @@ pub fn is_cloud_code_generate_path(path: &str) -> bool {
             | "counttokens"
             | "completecode"
             | "generatechat"
+            | "streamgeneratechat"
+            | "internalatomicagenticchat"
             | "internalgeneratecontent"
     )
 }
@@ -512,12 +515,19 @@ mod tests {
             "/google.internal.cloud.code.v1internal.CloudCodeService/RecordCodeAssistMetrics"
         ));
         assert!(is_telemetry_path("/v1alpha:recordClientEvent"));
+        assert!(is_telemetry_path("/v1internal:uploadPerformanceProfile"));
         assert!(!is_telemetry_path("/v1internal:loadCodeAssist"));
 
         assert!(is_set_user_settings_path("/v1internal:setUserSettings"));
         assert!(is_set_user_settings_path("/v1alpha:setUserSettings"));
         assert!(is_set_user_settings_path(
             "/google.internal.cloud.code.v1internal.CloudCodeService/SetUserSettings"
+        ));
+        assert!(is_set_user_settings_path(
+            "/v1internal:setCodeAssistGlobalUserSetting"
+        ));
+        assert!(!is_set_user_settings_path(
+            "/v1internal:getCodeAssistGlobalUserSetting"
         ));
 
         assert!(is_cloud_code_generate_path(
@@ -527,6 +537,12 @@ mod tests {
         assert!(is_cloud_code_generate_path("/v1alpha:generateContent"));
         assert!(is_cloud_code_generate_path(
             "/google.internal.cloud.code.v1internal.CloudCodeService/StreamGenerateContent"
+        ));
+        assert!(is_cloud_code_generate_path(
+            "/v1internal:streamGenerateChat"
+        ));
+        assert!(is_cloud_code_generate_path(
+            "/v1internal:internalAtomicAgenticChat"
         ));
     }
 

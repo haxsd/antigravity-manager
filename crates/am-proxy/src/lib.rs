@@ -5,6 +5,8 @@ pub mod relay;
 pub mod types;
 
 pub use detector::{detect_local_proxies, probe_tcp_latency};
+#[cfg(target_os = "windows")]
+pub use launcher::locate_windows_uninstall_executable;
 pub use launcher::{
     build_proxy_env, get_app_runtime_status, launch_with_proxy, resolve_target_binary,
     runtime_statuses, AppRuntimeStatus, DEFAULT_NO_PROXY,

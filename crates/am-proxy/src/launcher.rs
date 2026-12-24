@@ -43,7 +43,125 @@ pub fn build_proxy_env(proxy_http_url: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// 获取 Antigravity IDE 的用户级 `settings.json` 路径（Win / macOS / Linux）
+/// 解析 Windows 卸载注册表 `DisplayIcon` 字符串为可执行文件路径（兼容引号、`,` 图标索引与含逗号路径）
+pub fn parse_windows_display_icon_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unquoted = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        rest[..end].trim()
+    } else {
+        trimmed
+    };
+    let candidate = if let Some((path_part, idx_part)) = unquoted.rsplit_once(',') {
+        let idx = idx_part.trim();
+        let digits = idx
+            .strip_prefix('+')
+            .or_else(|| idx.strip_prefix('-'))
+            .unwrap_or(idx);
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            path_part
+        } else {
+            unquoted
+        }
+    } else {
+        unquoted
+    };
+    let cleaned = candidate.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if cleaned.to_ascii_lowercase().ends_with(".exe") {
+        Some(PathBuf::from(cleaned))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_reg {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const HKEY_CURRENT_USER: isize = (-2147483647i32) as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
+    const ERROR_SUCCESS: i32 = 0;
+    const SUBKEY: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\121a0be4-63bd-531e-acf8-fc3924c7e984";
+    const VALUE_NAME: &str = "DisplayIcon";
+    const MAX_VALUE_BYTES: u32 = 64 * 1024;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_subkey: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    fn to_wide_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub(super) fn read_hkcu_display_icon() -> Option<String> {
+        let subkey = to_wide_nul(SUBKEY);
+        let value = to_wide_nul(VALUE_NAME);
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+
+        let mut cb_data: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                flags,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut cb_data,
+            )
+        };
+        if status != ERROR_SUCCESS || cb_data == 0 || cb_data > MAX_VALUE_BYTES {
+            return None;
+        }
+
+        let mut buf = vec![0u16; (cb_data as usize).div_ceil(2)];
+        let mut actual_bytes = cb_data;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                flags,
+                ptr::null_mut(),
+                buf.as_mut_ptr() as *mut c_void,
+                &mut actual_bytes,
+            )
+        };
+        if status != ERROR_SUCCESS || actual_bytes == 0 {
+            return None;
+        }
+        let written_units = ((actual_bytes as usize).min(buf.len() * 2)) / 2;
+        let raw = String::from_utf16_lossy(&buf[..written_units]);
+        let trimmed = raw.trim_end_matches('\0');
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+}
+
+/// 从 Windows HKCU 卸载注册表项读取官方 NSIS 安装的 `DisplayIcon` 可执行文件路径
+#[cfg(target_os = "windows")]
+pub fn locate_windows_uninstall_executable() -> Option<PathBuf> {
+    let raw = win_reg::read_hkcu_display_icon()?;
+    let path = parse_windows_display_icon_path(&raw)?;
+    path.is_file().then_some(path)
+}
 
 /// 解析目标应用在当前操作系统的可执行文件路径
 pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
@@ -83,6 +201,10 @@ pub fn resolve_target_binary(target: TargetApp) -> Result<PathBuf, ProxyError> {
             if p.exists() {
                 return Ok(p);
             }
+        }
+
+        if let Some(exe) = locate_windows_uninstall_executable() {
+            return Ok(exe);
         }
 
         // 兜底：若用户自定义安装到非默认盘符（如 D:\...）且进程正在运行，直接从进程表反查真实 EXE 路径
@@ -473,5 +595,53 @@ mod tests {
         assert!(args[1].starts_with("--proxy-bypass-list="));
         assert!(args[1].contains("localhost"));
         assert!(args[1].contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn parses_windows_display_icon_path_variants() {
+        assert_eq!(
+            parse_windows_display_icon_path(r"D:\Apps\Antigravity\Antigravity.exe,0"),
+            Some(PathBuf::from(r"D:\Apps\Antigravity\Antigravity.exe"))
+        );
+        assert_eq!(
+            parse_windows_display_icon_path(r#""D:\Apps\Antigravity\Antigravity.exe",0"#),
+            Some(PathBuf::from(r"D:\Apps\Antigravity\Antigravity.exe"))
+        );
+        assert_eq!(
+            parse_windows_display_icon_path(r#""D:\Apps\Antigravity\Antigravity.exe,0""#),
+            Some(PathBuf::from(r"D:\Apps\Antigravity\Antigravity.exe"))
+        );
+        assert_eq!(
+            parse_windows_display_icon_path(r#""D:\Apps,Inc\Antigravity\Antigravity.exe",-1"#),
+            Some(PathBuf::from(r"D:\Apps,Inc\Antigravity\Antigravity.exe"))
+        );
+        assert_eq!(
+            parse_windows_display_icon_path(r"D:\Apps\Antigravity\Antigravity.exe"),
+            Some(PathBuf::from(r"D:\Apps\Antigravity\Antigravity.exe"))
+        );
+        assert_eq!(parse_windows_display_icon_path(""), None);
+        assert_eq!(parse_windows_display_icon_path("   "), None);
+        assert_eq!(
+            parse_windows_display_icon_path(r"D:\Apps\Antigravity\icon.ico,0"),
+            None
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn reads_hkcu_uninstall_display_icon_when_present() {
+        let detected = locate_windows_uninstall_executable();
+        println!(
+            "HKCU DisplayIcon exe: {:?}",
+            detected.as_ref().and_then(|p| p.file_name())
+        );
+        if let Some(path) = detected {
+            assert!(path.is_file());
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            assert!(name.eq_ignore_ascii_case("Antigravity.exe"));
+        }
     }
 }

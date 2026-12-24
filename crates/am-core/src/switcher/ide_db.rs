@@ -611,50 +611,76 @@ impl SwitchEngine {
         // 2) 各操作系统标准与自定义安装目录
         candidate_paths.extend(Self::collect_standard_app_storage_paths(app_folder));
 
-        let tos_str = if is_gcp_tos { "true" } else { "false" };
         let mut visited = std::collections::HashSet::new();
 
         for path in candidate_paths {
             if !visited.insert(path.clone()) || !path.exists() {
                 continue;
             }
-
-            let mut data: serde_json::Map<String, serde_json::Value> =
-                match fs::read_to_string(&path) {
-                    Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-                    Err(_) => continue,
-                };
-
-            data.insert(
-                "agy.onboarding.lastLoginUsername".to_string(),
-                serde_json::json!(email),
-            );
-            data.insert(
-                "agy.onboarding.lastLoginIsGcpTos".to_string(),
-                serde_json::json!(tos_str),
-            );
-            data.insert(
-                "jetski.onboarding.lastLoginUsername".to_string(),
-                serde_json::json!(email),
-            );
-            data.insert(
-                "jetski.onboarding.lastLoginIsGcpTos".to_string(),
-                serde_json::json!(tos_str),
-            );
-            data.insert(
-                "ide-install-wizard-shown".to_string(),
-                serde_json::json!("true"),
-            );
-
-            if let Ok(new_content) = serde_json::to_string_pretty(&data) {
-                let _ = fs::write(&path, new_content);
-                tracing::info!(
-                    "[Desktop] Synchronized onboarding state in {:?} for {}",
-                    path,
-                    email
-                );
-            }
+            let _ = Self::sync_app_storage_onboarding_file(&path, email, is_gcp_tos);
         }
+    }
+
+    /// 原子同步单个 `app_storage.json` 中的条款/向导状态，保留其余字段；异常时回退直写
+    pub(super) fn sync_app_storage_onboarding_file(
+        path: &Path,
+        email: &str,
+        is_gcp_tos: bool,
+    ) -> bool {
+        if !path.exists() {
+            return false;
+        }
+        let content = match fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        let mut data: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&content).unwrap_or_default();
+        let tos_str = if is_gcp_tos { "true" } else { "false" };
+
+        data.insert(
+            "agy.onboarding.lastLoginUsername".to_string(),
+            serde_json::json!(email),
+        );
+        data.insert(
+            "agy.onboarding.lastLoginIsGcpTos".to_string(),
+            serde_json::json!(tos_str),
+        );
+        data.insert(
+            "jetski.onboarding.lastLoginUsername".to_string(),
+            serde_json::json!(email),
+        );
+        data.insert(
+            "jetski.onboarding.lastLoginIsGcpTos".to_string(),
+            serde_json::json!(tos_str),
+        );
+        data.insert(
+            "ide-install-wizard-shown".to_string(),
+            serde_json::json!("true"),
+        );
+
+        let Ok(new_content) = serde_json::to_string_pretty(&data) else {
+            return false;
+        };
+        let written = match crate::storage::atomic_write_secure(path, &new_content) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    "[Desktop] Atomic write for app_storage.json failed at {:?}: {}; falling back to direct write",
+                    path,
+                    err
+                );
+                fs::write(path, &new_content).is_ok()
+            }
+        };
+        if written {
+            tracing::info!(
+                "[Desktop] Synchronized onboarding state in {:?} for {}",
+                path,
+                email
+            );
+        }
+        written
     }
 
     /// 统一全链路凭据写入（设备指纹 + app_storage.json + state.vscdb + Keyring + 文件凭据回退）

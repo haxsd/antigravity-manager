@@ -4,8 +4,8 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const OFFICIAL_HUB_VERSION: &str = "2.41.1";
-pub const OFFICIAL_HUB_CL: &str = "1044616450";
+pub const OFFICIAL_HUB_VERSION: &str = "2.43.1";
+pub const OFFICIAL_HUB_CL: &str = "1051944599";
 
 #[cfg(target_os = "macos")]
 pub const HUB_FINGERPRINT_OS: &str = "darwin";
@@ -108,7 +108,7 @@ pub fn detect_dynamic_fingerprint() -> HubFingerprint {
     }
 }
 
-/// 将客户端版本号规整为 Antigravity Hub 协议三段式版本 (e.g. "2.41.1.0" -> "2.41.1")
+/// 将客户端版本号规整为 Antigravity Hub 协议三段式版本 (e.g. "2.43.1.0" -> "2.43.1")
 pub fn normalize_hub_version(raw: &str) -> Option<String> {
     let semver = crate::version::extract_semver(raw)?;
     if is_acceptable_hub_version(&semver) {
@@ -352,21 +352,21 @@ mod tests {
     #[test]
     fn normalizes_hub_versions() {
         assert_eq!(
-            normalize_hub_version("2.41.1.0"),
-            Some("2.41.1".to_string())
+            normalize_hub_version("2.43.1.0"),
+            Some("2.43.1".to_string())
         );
-        assert_eq!(normalize_hub_version("2.41.1"), Some("2.41.1".to_string()));
+        assert_eq!(normalize_hub_version("2.43.1"), Some("2.43.1".to_string()));
         assert_eq!(normalize_hub_version("44.9.1"), None);
         assert_eq!(normalize_hub_version("1.16.5"), None);
     }
 
     #[test]
     fn builds_platform_hub_user_agent() {
-        let ua = build_hub_user_agent("2.41.1", "1044616450");
-        assert!(ua.starts_with("antigravity/hub/2.41.1 (aidev_client; "));
+        let ua = build_hub_user_agent("2.43.1", "1051944599");
+        assert!(ua.starts_with("antigravity/hub/2.43.1 (aidev_client; "));
         assert!(ua.contains(&format!("os_type={}", HUB_FINGERPRINT_OS)));
         assert!(ua.contains(&format!("arch={}", HUB_FINGERPRINT_ARCH)));
-        assert!(ua.contains("cl=1044616450)"));
+        assert!(ua.contains("cl=1051944599)"));
     }
 
     #[test]
