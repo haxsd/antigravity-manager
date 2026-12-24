@@ -5,6 +5,26 @@
 
 ---
 
+## v1.6.1 (2026-12-24)
+
+### 中文
+
+**Antigravity 2.43.1 出站指纹同步、Windows 自定义安装探测、执行模型边界补齐与 `app_storage.json` 原子写**
+
+- **出站指纹兜底基线同步至 2.43.1**：`OFFICIAL_HUB_VERSION` / `OFFICIAL_HUB_CL` 更新为 `2.43.1` / `1051944599`，本机未安装或自定义路径未命中动态指纹提取时保持最新官方基线。
+- **Windows 自定义安装目录探测**：`am-proxy` 新增零第三方依赖的 `HKCU` 卸载注册表 `DisplayIcon` 回退探测（兼容引号、图标索引与含逗号路径），并在启动定位与版本查询阶段统一复用，解决使用 `/D=` 安装到非默认盘符且客户端未运行时的路径遗漏问题。
+- **执行模型安全清洗路径补齐与 CI 覆盖**：`am-executor` 补齐 `setCodeAssistGlobalUserSetting`（设置写）、`streamGenerateChat` / `internalAtomicAgenticChat`（生成清洗）与 `uploadPerformanceProfile`（遥测）路径处理；CI 工作流同步将 `am-executor` 纳入 Windows 与跨平台测试矩阵。
+- **`app_storage.json` 原子写防截断**：切号同步客户端条款/向导状态时优先使用 `atomic_write_secure` 原子替换（失败时保留直写回退），避免异常中断导致配置文件损坏。
+
+### English
+
+**Antigravity 2.43.1 Outbound Fingerprint Sync, Windows Custom Install Detection, Executor Boundary Hardening, and Atomic `app_storage.json` Writes**
+
+- **2.43.1 Outbound Fingerprint Fallback Baseline**: updated `OFFICIAL_HUB_VERSION` / `OFFICIAL_HUB_CL` to `2.43.1` / `1051944599` so baseline fallback stays aligned when local dynamic fingerprint extraction is unavailable.
+- **Windows Custom Install Path Detection**: added a zero-dependency `HKCU` Uninstall `DisplayIcon` fallback reader in `am-proxy` (handling quotes, icon indices, and comma-containing paths), reused across launcher binary resolution and version detection to cover `/D=` installs on non-default drives while the client is not running.
+- **Executor Security Path Coverage & CI**: extended `am-executor` security routing to cover `setCodeAssistGlobalUserSetting` (settings write), `streamGenerateChat` / `internalAtomicAgenticChat` (generation sanitization), and `uploadPerformanceProfile` (telemetry); added `am-executor` to both Windows and cross-platform CI test jobs.
+- **Atomic `app_storage.json` Writes**: onboarding/terms synchronization during switching now prefers `atomic_write_secure` with a direct-write fallback on error, reducing truncation risk on abrupt termination.
+
 ## v1.6.0 (2026-12-23)
 
 ### 中文
