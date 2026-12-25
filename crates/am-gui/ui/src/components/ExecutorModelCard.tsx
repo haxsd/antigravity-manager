@@ -341,8 +341,8 @@ export const ExecutorModelCard: React.FC<{
   return (
     <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
       {/* 头部：标题 + 运行状态 + 全局开关 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex flex-wrap sm:flex-nowrap items-start sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
           <div
             className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
               isRunning

@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useLayoutEffect, useCallback } from 'react';
 import { LayoutDashboard, Users, BarChart3, Plug, Settings } from 'lucide-react';
 import { tUi } from '../../i18n/ui';
 
@@ -40,14 +40,20 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
   ];
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const [indicatorStyle, setIndicatorStyle] = useState<{ left: number; width: number }>({
+  const hasMeasuredRef = useRef(false);
+  const [indicatorStyle, setIndicatorStyle] = useState<{
+    left: number;
+    width: number;
+    ready: boolean;
+  }>({
     left: 0,
     width: 0,
+    ready: false,
   });
 
   const activeIndex = tabs.findIndex((t) => t.id === currentTab);
 
-  // 毫秒级计算当前激活项的几何位置，驱动滑动滑块平移（并响应窗口尺寸变化）
+  // 同步计算当前激活项的几何位置，首次直接落位无闪烁，后续平移跟手响应
   const updateIndicator = useCallback(() => {
     if (!containerRef.current) return;
     const activeElement = containerRef.current.children[activeIndex + 1] as HTMLElement | undefined;
@@ -55,11 +61,13 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
       setIndicatorStyle({
         left: activeElement.offsetLeft,
         width: activeElement.offsetWidth,
+        ready: hasMeasuredRef.current,
       });
+      hasMeasuredRef.current = true;
     }
   }, [activeIndex]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     updateIndicator();
     const container = containerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
@@ -71,11 +79,13 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
   return (
     <nav
       ref={containerRef}
-      className="relative flex items-center bg-slate-200/75 dark:bg-[#16181e] rounded-full p-1 select-none border border-slate-200/80 dark:border-white/[0.09]"
+      className="relative flex items-center max-w-full overflow-x-auto no-scrollbar bg-slate-200/75 dark:bg-[#16181e] rounded-full p-1 select-none border border-slate-200/80 dark:border-white/[0.09]"
     >
       {/* 纯 CSS 硬件加速智能滑动药丸底盘 (Apple 原生分段控制器手感，深色下柔和浮起不刺眼) */}
       <div
-        className="absolute left-0 top-1 bottom-1 bg-white dark:bg-white/[0.14] rounded-full shadow-[0_1px_3px_rgba(15,23,42,0.10)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_1px_3px_rgba(0,0,0,0.35)] transition-all duration-300 ease-[cubic-bezier(0.2,0.8,0.25,1)]"
+        className={`absolute left-0 top-1 bottom-1 bg-white dark:bg-white/[0.14] rounded-full shadow-[0_1px_3px_rgba(15,23,42,0.10)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_1px_3px_rgba(0,0,0,0.35)] ${
+          indicatorStyle.ready ? 'transition-all duration-200 ease-[cubic-bezier(0.2,0.8,0.25,1)]' : ''
+        }`}
         style={{
           transform: `translate3d(${indicatorStyle.left}px, 0, 0)`,
           width: `${indicatorStyle.width}px`,
@@ -90,10 +100,12 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
         return (
           <button
             key={tab.id}
+            type="button"
             onClick={() => onTabChange(tab.id)}
+            aria-current={isActive ? 'page' : undefined}
             className={`
-              relative z-10
-              px-3.5 xl:px-4.5 py-1.5
+              relative z-10 shrink-0
+              px-2.5 sm:px-3.5 xl:px-4 py-1.5
               rounded-full 
               text-xs xl:text-[13px]
               font-medium 
@@ -101,7 +113,7 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
               inline-flex
               items-center
               gap-1.5
-              transition-colors duration-200
+              transition-colors duration-150 cursor-pointer
               ${isActive
                 ? 'text-slate-900 dark:text-white font-semibold'
                 : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -109,7 +121,7 @@ export const NavMenu: React.FC<NavMenuProps> = ({ currentTab, onTabChange, lang 
             `}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{tab.label}</span>
+            <span>{tab.label}</span>
           </button>
         );
       })}

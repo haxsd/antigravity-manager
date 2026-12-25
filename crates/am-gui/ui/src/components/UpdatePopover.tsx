@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -9,7 +9,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { UpdateSnapshot, api } from '../api';
+import { APP_VERSION_FALLBACK, UpdateSnapshot, api } from '../api';
 import { tUi } from '../i18n/ui';
 import { ReleaseNotesView } from './ReleaseNotesView';
 
@@ -39,21 +39,51 @@ export const UpdatePopover: React.FC<UpdatePopoverProps> = ({
   onSkip,
   onCheckUpdate,
 }) => {
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const phase = state?.phase ?? 'checking';
+  const isInstalling = phase === 'installing';
+
+  useEffect(() => {
+    if (!open || isInstalling) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target instanceof Element && target.closest('[data-update-popover-trigger]')) {
+        return;
+      }
+      if (popoverRef.current && target && !popoverRef.current.contains(target)) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open, isInstalling, onClose]);
+
   if (!open) return null;
 
   const RELEASES_URL = 'https://github.com/haxsd/antigravity-manager/releases/latest';
-  const phase = state?.phase ?? 'checking';
   const info = state?.info ?? null;
   const isChecking = phase === 'checking';
+  const resolvedVersion = info?.latest_version || info?.current_version || APP_VERSION_FALLBACK;
 
   // 已是最新 / 检查失败（无可用新版本）时展示独立的轻量状态卡
   if (!info || !info.has_update) {
     const isUpToDate = !isChecking && phase !== 'error';
     return (
       <div
+        ref={popoverRef}
         role="dialog"
         aria-label={tUi(lang, isChecking ? 'settings_update_checking' : 'settings_update_check')}
-        className="fixed top-[68px] right-4 z-[90] w-[392px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white/95 dark:bg-[#16171b]/95 backdrop-blur-xl border border-gray-200/80 dark:border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] p-4 text-left animate-in fade-in slide-in-from-top-2 duration-200"
+        className="fixed top-[104px] md:top-[64px] left-3 right-3 sm:left-auto sm:right-4 z-[90] w-auto sm:w-[392px] max-w-full rounded-2xl bg-white/95 dark:bg-[#16171b]/95 backdrop-blur-xl border border-gray-200/80 dark:border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] p-4 text-left animate-in fade-in slide-in-from-top-2 duration-200"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -81,14 +111,12 @@ export const UpdatePopover: React.FC<UpdatePopoverProps> = ({
                   : phase === 'error'
                     ? tUi(lang, 'settings_update_check')
                     : tUi(lang, 'settings_update_latest', {
-                        version: info?.latest_version || '',
+                        version: resolvedVersion,
                       })}
               </div>
-              {info?.current_version && (
-                <div className="mt-0.5 text-[11px] font-mono text-gray-500 dark:text-zinc-400">
-                  v{info.current_version}
-                </div>
-              )}
+              <div className="mt-0.5 text-[11px] font-mono text-gray-500 dark:text-zinc-400">
+                v{info?.current_version || APP_VERSION_FALLBACK}
+              </div>
             </div>
           </div>
           {!isChecking && (
@@ -149,7 +177,6 @@ export const UpdatePopover: React.FC<UpdatePopoverProps> = ({
     state as UpdateSnapshot;
 
   const isDownloading = phase === 'downloading';
-  const isInstalling = phase === 'installing';
   const isReady = phase === 'ready';
   const isError = phase === 'error';
   const isHomebrew = install_channel === 'homebrew';
@@ -157,9 +184,10 @@ export const UpdatePopover: React.FC<UpdatePopoverProps> = ({
 
   return (
     <div
+      ref={popoverRef}
       role="dialog"
       aria-label={tUi(lang, isReady ? 'update_banner_ready_title' : 'update_banner_title')}
-      className="fixed top-[68px] right-4 z-[90] w-[392px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white/95 dark:bg-[#16171b]/95 backdrop-blur-xl border border-gray-200/80 dark:border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] p-4 text-left animate-in fade-in slide-in-from-top-2 duration-200"
+      className="fixed top-[104px] md:top-[64px] left-3 right-3 sm:left-auto sm:right-4 z-[90] w-auto sm:w-[392px] max-w-full rounded-2xl bg-white/95 dark:bg-[#16171b]/95 backdrop-blur-xl border border-gray-200/80 dark:border-white/10 shadow-[0_12px_40px_rgba(0,0,0,0.14)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.48)] p-4 text-left animate-in fade-in slide-in-from-top-2 duration-200"
     >
       {/* Header */}
       <div className="flex items-start justify-between gap-3">

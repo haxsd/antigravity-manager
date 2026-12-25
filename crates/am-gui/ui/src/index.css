@@ -84,9 +84,17 @@ html.theme-to-light::view-transition-new(root) {
   -webkit-tap-highlight-color: transparent;
 }
 
-button:focus,
-button:focus-visible {
+button:focus:not(:focus-visible) {
   outline: none;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(59, 130, 246, 0.55);
+  outline-offset: 2px;
 }
 
 /* 精致窄滚动条 (适配悬浮小窗与列表) */

@@ -515,6 +515,9 @@ export type OpsAnalyticsReport = {
 
 export const api = {
   getLocalRecordedUsage(range: { startTsMs: number | null; endTsMs: number | null }) {
+    if (!isTauri()) {
+      return Promise.reject(new Error('Local recorded usage requires desktop app'));
+    }
     return invokeTauri<LocalUsageReport>('get_local_recorded_usage', range);
   },
 
@@ -538,11 +541,18 @@ export const api = {
         endTsMs: range?.endTsMs ?? null,
       });
     }
-    try {
-      const res = await fetch('/api/stats');
-      if (res.ok) return await res.json();
-    } catch {}
-    return null;
+    const res = await fetch('/api/stats');
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.error) detail = `${detail}: ${String(body.error)}`;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new Error(detail);
+    }
+    return await res.json();
   },
 
   // 2. 获取多端宿主激活状态

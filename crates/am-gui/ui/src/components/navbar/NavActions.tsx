@@ -42,6 +42,7 @@ export const NavActions: React.FC<NavActionsProps> = ({
       {showUpdatePill && updateState?.info && (
         <button
           type="button"
+          data-update-popover-trigger="true"
           onClick={onUpdatePillClick}
           className={`h-8 px-2.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer border ${
             updateState.phase === 'ready'
@@ -84,16 +85,17 @@ export const NavActions: React.FC<NavActionsProps> = ({
       {!showUpdatePill && (
         <button
           type="button"
+          data-update-popover-trigger="true"
           onClick={onCheckUpdate}
           disabled={isChecking}
           aria-label={tUi(lang, 'settings_update_check')}
           title={tUi(lang, isChecking ? 'settings_update_checking' : 'settings_update_check')}
-          className="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 outline-none cursor-pointer disabled:cursor-wait"
+          className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 cursor-pointer disabled:cursor-wait"
         >
           {isChecking ? (
             <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
           ) : (
-            <ArrowUpCircle className="w-4.5 h-4.5 text-gray-700 dark:text-gray-300" />
+            <ArrowUpCircle className="w-[18px] h-[18px] text-gray-700 dark:text-gray-300" />
           )}
         </button>
       )}
@@ -102,10 +104,12 @@ export const NavActions: React.FC<NavActionsProps> = ({
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
           <button
-            className="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 outline-none cursor-pointer"
+            type="button"
+            aria-label={`${currentLangObj.label} (${currentLangObj.short})`}
+            className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 cursor-pointer"
             title={currentLangObj.label}
           >
-            <span className="text-xs font-bold font-mono text-gray-700 dark:text-gray-300">
+            <span className="text-[11px] font-bold font-mono text-gray-700 dark:text-gray-300">
               {currentLangObj.short}
             </span>
           </button>
@@ -145,14 +149,16 @@ export const NavActions: React.FC<NavActionsProps> = ({
 
       {/* 主题切换圆钮 */}
       <button
+        type="button"
         onClick={onThemeToggle}
-        className="w-10 h-10 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 outline-none cursor-pointer"
+        aria-label={theme === 'light' ? tUi(lang, 'nav_switch_dark') : tUi(lang, 'nav_switch_light')}
+        className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 cursor-pointer"
         title={theme === 'light' ? tUi(lang, 'nav_switch_dark') : tUi(lang, 'nav_switch_light')}
       >
         {theme === 'light' ? (
-          <Moon className="w-5 h-5 text-gray-700 dark:text-gray-300" />
+          <Moon className="w-[18px] h-[18px] text-gray-700 dark:text-gray-300" />
         ) : (
-          <Sun className="w-5 h-5 text-amber-400" />
+          <Sun className="w-[18px] h-[18px] text-amber-400" />
         )}
       </button>
     </div>

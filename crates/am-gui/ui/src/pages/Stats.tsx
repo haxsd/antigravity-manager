@@ -23,6 +23,7 @@ import {
   ChevronDown,
   History,
   Layers,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface StatsProps {
@@ -493,6 +494,7 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
   const [customEndDate, setCustomEndDate] = useState<string>(todayStr);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const datePickerRef = useRef<HTMLDivElement>(null);
 
   const [opsReport, setOpsReport] = useState<OpsAnalyticsReport | null>(null);
@@ -601,6 +603,7 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
 
   const fetchReport = useCallback(async () => {
     setIsLoading(true);
+    setStatsError(null);
     try {
       const [data, opsData] = await Promise.all([
         api.getStatsReport({
@@ -669,8 +672,8 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
           setSelectedProjectName(projects[0].workspaceName);
         }
       }
-    } catch {
-      // 非 Tauri 环境静默降级
+    } catch (e: any) {
+      setStatsError(e instanceof Error ? e.message : String(e || 'Failed to load stats'));
     } finally {
       setIsLoading(false);
     }
@@ -961,78 +964,85 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
       {/* 顶部 5 视角药丸导航栏                                                */}
       {/* ============================================================== */}
       <div className="relative z-40 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-xl p-2 px-3 shadow-2xs flex flex-wrap items-center justify-between gap-2.5">
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.04] border border-gray-200/50 dark:border-white/5">
-          <button
-            onClick={() => setActiveView('overview')}
-            className={`px-3 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeView === 'overview'
-                ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>{tUi(lang, 'stats_tab_overview')}</span>
-          </button>
+        <div className="w-full md:w-auto max-w-full overflow-x-auto no-scrollbar fade-mask-right">
+          <div className="inline-flex items-center p-0.5 pr-4 md:pr-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.04] border border-gray-200/50 dark:border-white/5">
+            <button
+              type="button"
+              onClick={() => setActiveView('overview')}
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                activeView === 'overview'
+                  ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                  : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+              <span>{tUi(lang, 'stats_tab_overview')}</span>
+            </button>
 
-          <button
-            onClick={() => setActiveView('ops')}
-            className={`px-3 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeView === 'ops'
-                ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>{tUi(lang, 'stats_tab_ops')}</span>
-            <span className="px-1 py-0 rounded text-[9px] bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400 font-bold">
-              {opsReport?.totalSwitches ?? 0}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('ops')}
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                activeView === 'ops'
+                  ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                  : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span>{tUi(lang, 'stats_tab_ops')}</span>
+              <span className="px-1.5 py-0 rounded text-[9px] bg-amber-500/12 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300 font-bold tabular-nums">
+                {opsReport?.totalSwitches ?? 0}
+              </span>
+            </button>
 
-          <button
-            onClick={() => setActiveView('model')}
-            className={`px-3 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeView === 'model'
-                ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            <Cpu className="w-3.5 h-3.5" />
-            <span>{tUi(lang, 'stats_tab_models')}</span>
-            <span className="px-1 py-0 rounded text-[9px] bg-purple-50 text-purple-600 dark:bg-purple-500/15 dark:text-purple-400 font-bold">
-              {reportData.byModel.length}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('model')}
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                activeView === 'model'
+                  ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                  : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 shrink-0" />
+              <span>{tUi(lang, 'stats_tab_models')}</span>
+              <span className="px-1.5 py-0 rounded text-[9px] bg-purple-500/12 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300 font-bold tabular-nums">
+                {reportData.byModel.length}
+              </span>
+            </button>
 
-          <button
-            onClick={() => setActiveView('project')}
-            className={`px-3 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeView === 'project'
-                ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            <FolderGit2 className="w-3.5 h-3.5" />
-            <span>{tUi(lang, 'stats_tab_projects')}</span>
-            <span className="px-1 py-0 rounded text-[9px] bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400 font-bold">
-              {reportData.byProject.length}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('project')}
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                activeView === 'project'
+                  ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                  : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{tUi(lang, 'stats_tab_projects')}</span>
+              <span className="px-1.5 py-0 rounded text-[9px] bg-indigo-500/12 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300 font-bold tabular-nums">
+                {reportData.byProject.length}
+              </span>
+            </button>
 
-          <button
-            onClick={() => setActiveView('ledger')}
-            className={`px-3 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeView === 'ledger'
-                ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>{tUi(lang, 'stats_tab_ledger')}</span>
-            <span className="px-1 py-0 rounded text-[9px] bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400 font-bold">
-              {reportData.recentTraffic.length}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('ledger')}
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                activeView === 'ledger'
+                  ? 'bg-white dark:bg-[#202126] text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                  : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 shrink-0" />
+              <span>{tUi(lang, 'stats_tab_ledger')}</span>
+              <span className="px-1.5 py-0 rounded text-[9px] bg-blue-500/12 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-bold tabular-nums">
+                {reportData.recentTraffic.length}
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 relative">
@@ -1192,6 +1202,33 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
         </div>
       </div>
 
+      {/* 统计服务异常横幅（明确区分接口失败与真实无数据空态） */}
+      {statsError && !isLocalLedger && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="min-w-0">
+              <div className="font-semibold">
+                {lang.startsWith('zh') ? '统计数据加载失败，当前显示占位数值' : 'Failed to load stats; showing placeholder values'}
+              </div>
+              <div className="text-[11px] opacity-80 font-mono break-all mt-0.5">{statsError}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchReport()}
+            disabled={isLoading}
+            className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>{lang.startsWith('zh') ? '重试' : 'Retry'}</span>
+          </button>
+        </div>
+      )}
+
       {/* ============================================================== */}
       {/* 视角 1：全局大盘                                                  */}
       {/* ============================================================== */}
@@ -1347,30 +1384,30 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                 </div>
               </div>
 
-              <div className="p-3 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] shadow-xs flex flex-col justify-between">
-                <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-zinc-400 font-medium">
-                  <span>{tUi(lang, 'stats_kpi_steps_tools')}</span>
-                  <Activity className="w-3.5 h-3.5 text-slate-400/80 dark:text-zinc-500" />
+              <div className="p-3 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] shadow-xs flex flex-col justify-between min-w-0">
+                <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-500 dark:text-zinc-400 font-medium">
+                  <span className="truncate">{tUi(lang, 'stats_kpi_steps_tools')}</span>
+                  <Activity className="w-3.5 h-3.5 shrink-0 text-slate-400/80 dark:text-zinc-500" />
                 </div>
-                <div className="my-1.5 flex items-baseline gap-1.5">
+                <div className="my-1.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                   <span className="text-2xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
                     {(reportData.agentHierarchy?.totalSteps ?? 0).toLocaleString()}
                   </span>
-                  <span className="text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium">
+                  <span className="text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium whitespace-nowrap">
                     {totalToolCalls.toLocaleString()} calls
                   </span>
                   {turnsPerPrompt > 0 && (
                     <span
                       title={`${reportData.userPromptCount ?? 0} → ${reportData.totalRequests} reqs`}
-                      className="ml-auto text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium"
+                      className="ml-auto text-[9.5px] font-mono text-slate-500 dark:text-zinc-400 font-medium whitespace-nowrap"
                     >
                       {tUi(lang, 'stats_turns_per_prompt', { val: turnsPerPrompt.toFixed(1) })}
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] text-slate-500 dark:text-zinc-400 tabular-nums flex items-center justify-between pt-1.5 border-t border-slate-100 dark:border-white/[0.08]">
-                  <span>{tUi(lang, 'stats_sessions_projects', { sessions: reportData.agentHierarchy?.totalConversations ?? 0, projects: reportData.byProject.length })}</span>
-                  <span className="inline-flex items-center gap-1 text-emerald-600/85 dark:text-emerald-400/85 font-medium">
+                <div className="text-[10px] text-slate-500 dark:text-zinc-400 tabular-nums flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 pt-1.5 border-t border-slate-100 dark:border-white/[0.08]">
+                  <span className="whitespace-nowrap">{tUi(lang, 'stats_sessions_projects', { sessions: reportData.agentHierarchy?.totalConversations ?? 0, projects: reportData.byProject.length })}</span>
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap text-emerald-600/85 dark:text-emerald-400/85 font-medium">
                     {(reportData.agentHierarchy?.runningCount ?? 0) > 0 && (
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/85" />
                     )}
@@ -1533,20 +1570,21 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                       className="pointer-events-none absolute inset-0 transition-all duration-300"
                     />
 
-                    <div className="relative flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                      <div className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] gap-0.5">
+                    <div className="relative flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
+                      <div className="inline-flex items-center max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] gap-0.5">
                         {metricList.map((def) => {
                           const isFocused = spectrumFocus === def.id;
                           const isDimmed = spectrumFocus !== null && !isFocused;
                           return (
                             <button
                               key={def.id}
+                              type="button"
                               onClick={() =>
                                 setSpectrumFocus((prev) =>
                                   prev === def.id ? null : (def.id as 'tok' | 'tps' | 'ttft' | 'cache')
                                 )
                               }
-                              className={`px-2 py-0.5 rounded-md text-[9.5px] font-medium flex items-center gap-1 transition-all cursor-pointer ${
+                              className={`px-2 py-0.5 rounded-md text-[9.5px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1 transition-all cursor-pointer ${
                                 isFocused
                                   ? 'bg-white/[0.15] text-white shadow-2xs'
                                   : isDimmed

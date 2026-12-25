@@ -67,23 +67,30 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <nav
       style={{ position: 'sticky', top: 0, zIndex: 50 }}
-      className={`${isMac ? 'pt-7' : 'pt-2'} transition-colors duration-200 bg-[#F3F4F6] dark:bg-[#09090b] select-none`}
+      className={`${isMac ? 'pt-7' : 'pt-2'} transition-colors duration-200 bg-[#F3F4F6]/95 dark:bg-[#09090b]/95 backdrop-blur-md border-b border-slate-200/60 dark:border-white/[0.06] select-none`}
       data-tauri-drag-region
     >
-      <div className={`w-full mx-auto px-4 relative ${windowsControls ? '' : 'max-w-[1400px]'}`} data-tauri-drag-region>
-        <div className="flex items-center h-13 gap-3 justify-between" data-tauri-drag-region>
-          {/* 左侧 Logo (弹性宽度，900px 窄窗下不挤压中间导航) */}
-          <div className="flex-1 min-w-0 flex items-center" data-tauri-drag-region>
+      <div className={`w-full mx-auto px-3 sm:px-4 relative ${windowsControls ? '' : 'max-w-[1400px]'}`} data-tauri-drag-region>
+        {/* 单份响应式顶栏 DOM：避免重复挂载 WindowControls / 监听事件；桌面三段居中防撞，窄屏自然折为双行 */}
+        <div
+          className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 py-1.5 md:py-0 md:h-12"
+          data-tauri-drag-region
+        >
+          <div className="order-1 flex-1 min-w-0 overflow-hidden flex items-center" data-tauri-drag-region>
             <NavLogo />
           </div>
 
-          {/* 中间 导航胶囊 */}
-          <div className="shrink-0 flex justify-center" data-tauri-drag-region>
+          <div
+            className="order-3 md:order-2 w-full md:w-auto shrink-0 flex justify-center min-w-0 pb-0.5 md:pb-0"
+            data-tauri-drag-region
+          >
             <NavMenu currentTab={currentTab} onTabChange={onTabChange} lang={lang} />
           </div>
 
-          {/* 右侧 语言与主题切换圆钮群 */}
-          <div className="flex-1 min-w-fit flex items-center justify-end gap-2" data-tauri-drag-region>
+          <div
+            className="order-2 md:order-3 md:flex-1 min-w-0 flex items-center justify-end gap-1.5 sm:gap-2 shrink-0"
+            data-tauri-drag-region
+          >
             <NavActions
               theme={theme}
               onThemeToggle={onThemeToggle}

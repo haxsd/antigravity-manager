@@ -815,7 +815,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
               {/* 快捷切换下拉 */}
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
-                  <button className="px-3 py-2 rounded-xl bg-white text-gray-950 hover:bg-zinc-200 text-[11px] font-bold inline-flex items-center gap-1.5 shadow-sm transition-all shrink-0 cursor-pointer">
+                  <button
+                    type="button"
+                    className="px-3 py-2 rounded-xl bg-white text-gray-950 hover:bg-zinc-200 active:scale-[0.98] text-[11px] font-bold inline-flex items-center gap-1.5 shadow-sm transition-all shrink-0 cursor-pointer"
+                  >
                     <span>{justSwitched ? tUi(lang, 'dash_switched_btn') : tUi(lang, 'dash_switch_btn')}</span>
                     <ChevronDown className="w-3.5 h-3.5 opacity-70" />
                   </button>
@@ -824,7 +827,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                   <DropdownMenu.Content
                     align="end"
                     sideOffset={6}
-                    className="mini-scroll w-64 p-1.5 bg-white dark:bg-[#1a1b20] border border-gray-200 dark:border-zinc-800 rounded-xl shadow-xl z-50 animate-in fade-in-0 zoom-in-95 duration-100 max-h-72 overflow-y-auto"
+                    collisionPadding={12}
+                    className="mini-scroll w-64 p-1.5 bg-white dark:bg-[#1a1b20] border border-gray-200 dark:border-zinc-700/90 rounded-xl shadow-2xl z-[70] animate-in fade-in-0 zoom-in-95 duration-100 max-h-72 overflow-y-auto"
                   >
                     <div className="px-2.5 py-1 text-[10px] font-semibold text-gray-400">
                       {tUi(lang, 'dash_avail_accounts')}
@@ -876,6 +880,70 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
             </div>
+
+            {/* 宿主运行状态、策略摘要与最近重置雷达（平衡 Hero 卡垂直留白） */}
+            <div className="mt-2.5 grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col gap-0.5 min-w-0">
+                <span className="text-[9.5px] text-zinc-400 font-medium truncate">
+                  {tUi(lang, 'host_app')}
+                </span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      currentHostAcc.active ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.7)]' : 'bg-zinc-500'
+                    }`}
+                  />
+                  <span className="text-[11px] font-semibold text-white truncate tabular-nums">
+                    {currentHostAcc.active ? tUi(lang, 'dash_status_ok') : tUi(lang, 'dash_pending')}
+                  </span>
+                  <span className="ml-auto text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                    {poolStats.availableCount}/{poolStats.totalCount}
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col gap-0.5 min-w-0">
+                <span className="text-[9.5px] text-zinc-400 font-medium truncate">
+                  {tUi(lang, 'settings_default_strategy_title')}
+                </span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3 h-3 text-emerald-300 shrink-0" />
+                  <span className="text-[11px] font-semibold text-white truncate">
+                    {tUi(
+                      lang,
+                      pickStrategy === 'expiring-soon'
+                        ? 'strategy_expiring_soon_short'
+                        : pickStrategy === 'tier-first'
+                        ? 'strategy_tier_first_short'
+                        : pickStrategy === 'least-used'
+                        ? 'strategy_least_used_short'
+                        : pickStrategy === 'custom-order'
+                        ? 'strategy_custom_order_short'
+                        : 'strategy_max_quota_short'
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="col-span-2 sm:col-span-1 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col gap-0.5 min-w-0">
+                <span className="text-[9.5px] text-zinc-400 font-medium truncate">
+                  {tUi(lang, 'dash_reserve_accounts')}
+                </span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Clock className="w-3 h-3 text-sky-300 shrink-0" />
+                  <span className="text-[11px] font-semibold font-mono text-white truncate tabular-nums">
+                    {(() => {
+                      const nextReset = availableAccounts
+                        .filter((a) => !a.restricted && a.resetTs !== null)
+                        .sort((a, b) => (a.resetTs ?? Infinity) - (b.resetTs ?? Infinity))[0];
+                      return nextReset?.reset
+                        ? formatResetCountdown(nextReset.reset)
+                        : tUi(lang, 'quota_pending_refresh');
+                    })()}
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* 底部保障条 */}
@@ -896,11 +964,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
               <span>{tUi(lang, 'dash_recent_switches')}</span>
             </span>
             <div className="flex items-center gap-1.5 text-[9.5px] font-mono">
-              <span className="px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold">
+              <span className="px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 font-semibold tabular-nums">
                 {tUi(lang, 'ops_total_switches')} {opsReport?.totalSwitches ?? 0}
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
-                {tUi(lang, 'ops_auto_switches')} {opsReport?.autoSwitches ?? 0}
               </span>
             </div>
           </div>
@@ -1041,78 +1106,86 @@ export const Dashboard: React.FC<DashboardProps> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-          {(() => {
-            const healthByEmail = new Map(
-              (opsReport?.accountHealth ?? []).map((h) => [h.email.toLowerCase(), h])
-            );
-            const sorted = getRecommendedAccounts();
-            return sorted.slice(0, 5).map((acc) => {
-              const health = healthByEmail.get(acc.email.toLowerCase());
-              const etaH =
-                recommendStrategy === 'claude'
-                  ? health?.estClaudeHoursLeft ?? null
-                  : recommendStrategy === 'gemini'
-                  ? health?.estGeminiHoursLeft ?? null
-                  : health?.estGeminiHoursLeft ?? health?.estClaudeHoursLeft ?? null;
-              return (
-                <div
-                  key={acc.email}
-                  className="px-3 py-2 rounded-xl border flex items-center justify-between gap-3 transition-all bg-gray-50/90 dark:bg-white/[0.03] border-gray-100/80 dark:border-white/[0.05]"
-                >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    {acc.status === 'warning' ? (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[11px] font-bold text-gray-900 dark:text-zinc-100 truncate">
-                          {acc.email}
-                        </span>
-                        <span
-                          className={`px-1 py-[1px] text-[9.5px] font-bold rounded border shrink-0 leading-tight ${
-                            acc.tier === 'ULTRA'
-                              ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
-                              : acc.tier === 'PRO'
-                              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-400/30'
-                              : acc.tier === 'ENTERPRISE'
-                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/30'
-                              : 'bg-gray-500/10 text-gray-500 dark:text-zinc-400 border-gray-400/25'
-                          }`}
-                        >
-                          {acc.tier}
-                        </span>
-                      </div>
-                      <div className="text-[9.5px] font-mono text-gray-500 dark:text-zinc-400 flex flex-wrap items-center gap-2 mt-1">
-                        {!hideClaudeQuota && (
-                          <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>
-                        )}
-                        <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
-                        <span className="px-1.5 py-[1px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
-                          {acc.reset ? formatResetCountdown(acc.reset) : tUi(lang, 'quota_pending_refresh')}
-                        </span>
-                        {etaH !== null && etaH !== undefined && (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            {tUi(lang, 'ops_eta_short', { hrs: etaH >= 10 ? etaH.toFixed(0) : etaH.toFixed(1) })}
+        {(() => {
+          const healthByEmail = new Map(
+            (opsReport?.accountHealth ?? []).map((h) => [h.email.toLowerCase(), h])
+          );
+          const sorted = getRecommendedAccounts();
+          const visible = sorted.slice(0, 6);
+          const gridCls =
+            visible.length === 3
+              ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2'
+              : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2';
+          return (
+            <div className={gridCls}>
+              {visible.map((acc) => {
+                const health = healthByEmail.get(acc.email.toLowerCase());
+                const etaH =
+                  recommendStrategy === 'claude'
+                    ? health?.estClaudeHoursLeft ?? null
+                    : recommendStrategy === 'gemini'
+                    ? health?.estGeminiHoursLeft ?? null
+                    : health?.estGeminiHoursLeft ?? health?.estClaudeHoursLeft ?? null;
+                return (
+                  <div
+                    key={acc.email}
+                    className="px-3 py-2.5 rounded-xl border flex items-center justify-between gap-2.5 transition-all bg-gray-50/90 hover:bg-white hover:border-slate-300/80 dark:bg-white/[0.03] dark:hover:bg-white/[0.05] border-gray-100/80 dark:border-white/[0.06] dark:hover:border-white/[0.12]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {acc.status === 'warning' ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[11px] font-bold text-gray-900 dark:text-zinc-100 truncate" title={acc.email}>
+                            {acc.email}
                           </span>
-                        )}
+                          <span
+                            className={`px-1 py-[1px] text-[9.5px] font-bold rounded border shrink-0 leading-tight ${
+                              acc.tier === 'ULTRA'
+                                ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300 border-purple-400/30'
+                                : acc.tier === 'PRO'
+                                ? 'bg-blue-500/15 text-blue-600 dark:text-blue-300 border-blue-400/30'
+                                : acc.tier === 'ENTERPRISE'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/30'
+                                : 'bg-gray-500/10 text-gray-500 dark:text-zinc-400 border-gray-400/25'
+                            }`}
+                          >
+                            {acc.tier}
+                          </span>
+                        </div>
+                        <div className="text-[9.5px] font-mono text-gray-500 dark:text-zinc-400 flex flex-wrap items-center gap-1.5 mt-1">
+                          {!hideClaudeQuota && (
+                            <span className="text-purple-600 dark:text-purple-400 font-semibold">C:{acc.claude === null ? '--' : `${acc.claude}%`}</span>
+                          )}
+                          <span className="text-sky-600 dark:text-sky-400 font-semibold">G:{acc.gemini === null ? '--' : `${acc.gemini}%`}</span>
+                          <span className="px-1.5 py-[1px] rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                            {acc.reset ? formatResetCountdown(acc.reset) : tUi(lang, 'quota_pending_refresh')}
+                          </span>
+                          {etaH !== null && etaH !== undefined && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              {tUi(lang, 'ops_eta_short', { hrs: etaH >= 10 ? etaH.toFixed(0) : etaH.toFixed(1) })}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <button
-                    onClick={() => handleSwitchAccount(acc.email)}
-                    className="px-2.5 py-1 rounded-lg text-[9.5px] font-bold transition-colors shrink-0 cursor-pointer bg-gray-200/80 hover:bg-gray-900 hover:text-white dark:bg-white/[0.08] dark:hover:bg-white dark:hover:text-gray-950 text-gray-700 dark:text-zinc-200"
-                  >
-                    {tUi(lang, 'dash_use_account')}
-                  </button>
-                </div>
-              );
-            });
-          })()}
-        </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchAccount(acc.email)}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-colors shrink-0 cursor-pointer bg-slate-900/5 hover:bg-blue-600 hover:text-white dark:bg-white/[0.08] dark:hover:bg-blue-500 dark:hover:text-white text-slate-700 dark:text-zinc-200"
+                    >
+                      {tUi(lang, 'dash_use_account')}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
     </div>
   );

@@ -397,33 +397,35 @@ export function AddAccountDialog({
       ref={dialog}
       aria-labelledby="add-account-title"
       onCancel={(event) => { event.preventDefault(); void handleClose(); }}
-      className="fixed inset-0 m-0 w-full max-w-none h-full max-h-none bg-transparent backdrop:bg-black/50 backdrop:backdrop-blur-sm open:flex items-center justify-center p-4 animate-in fade-in-0 duration-150"
+      className="fixed inset-0 m-0 w-full max-w-none h-full max-h-none bg-transparent backdrop:bg-black/50 backdrop:backdrop-blur-sm open:flex items-center justify-center p-3 sm:p-4 animate-in fade-in-0 duration-150"
       onClick={handleClose}
     >
       <div
-        className="w-full max-w-lg bg-white dark:bg-[#16171b] border border-gray-200 dark:border-zinc-800 rounded-2xl p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto text-gray-900 dark:text-zinc-100"
+        className="w-full max-w-lg bg-white dark:bg-[#16171b] border border-gray-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto text-gray-900 dark:text-zinc-100"
         onClick={(e) => e.stopPropagation()}
       >
         <button
+          type="button"
+          aria-label={tUi(lang, 'close')}
           onClick={handleClose}
           disabled={status === 'success'}
-          className="absolute top-4 right-4 p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <h3 id="add-account-title" className="font-bold text-base mb-4">
+        <h3 id="add-account-title" className="font-bold text-base pr-8 mb-3.5 sm:mb-4">
           {reauthEmail
             ? tUi(lang, 'oauth_reauth_title', { email: reauthEmail })
             : tUi(lang, 'add_acc_title')}
         </h3>
 
         {/* 3-Tab 导航（默认主推本地导入，OAuth 降为备选） */}
-        <div className="bg-gray-100 dark:bg-zinc-900 p-1 rounded-xl mb-4 grid grid-cols-3 gap-1 border border-gray-200/60 dark:border-zinc-800">
+        <div className="bg-gray-100 dark:bg-zinc-900 p-1 rounded-xl mb-3.5 sm:mb-4 grid grid-cols-3 gap-1 border border-gray-200/60 dark:border-zinc-800">
           <button
             type="button"
             onClick={() => setActiveTab('import')}
-            className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            className={`py-2 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs leading-snug text-center font-medium transition-all cursor-pointer ${
               activeTab === 'import'
                 ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                 : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -434,7 +436,7 @@ export function AddAccountDialog({
           <button
             type="button"
             onClick={() => setActiveTab('token')}
-            className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            className={`py-2 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs leading-snug text-center font-medium transition-all cursor-pointer ${
               activeTab === 'token'
                 ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                 : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -445,7 +447,7 @@ export function AddAccountDialog({
           <button
             type="button"
             onClick={() => setActiveTab('oauth')}
-            className={`py-2 px-3 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            className={`py-2 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs leading-snug text-center font-medium transition-all cursor-pointer ${
               activeTab === 'oauth'
                 ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                 : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -457,14 +459,14 @@ export function AddAccountDialog({
 
         {/* 账号类型选择：Unified (2.40+) vs 旧个人 vs 企业 / GCP */}
         {(activeTab === 'oauth' || activeTab === 'token') && (
-          <div className="flex p-1 bg-gray-100 dark:bg-zinc-900 rounded-xl mb-4 border border-gray-200/60 dark:border-zinc-800">
+          <div className="grid grid-cols-3 gap-1 p-1 bg-gray-100 dark:bg-zinc-900 rounded-xl mb-3.5 sm:mb-4 border border-gray-200/60 dark:border-zinc-800">
             <button
               type="button"
               onClick={() => {
                 setAccountType('unified');
                 setOauthUrl('');
               }}
-              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
                 accountType === 'unified'
                   ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -478,7 +480,7 @@ export function AddAccountDialog({
                 setAccountType('personal');
                 setOauthUrl('');
               }}
-              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
                 accountType === 'personal'
                   ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
@@ -492,7 +494,7 @@ export function AddAccountDialog({
                 setAccountType('enterprise');
                 setOauthUrl('');
               }}
-              className={`flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
                 accountType === 'enterprise'
                   ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
                   : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'

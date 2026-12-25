@@ -15,6 +15,7 @@ import {
   ChevronRight,
   ArrowUpRight,
   Activity,
+  AlertTriangle,
 } from 'lucide-react';
 import { api, HostTarget, BackendAccount, ActiveHostStatus, isTauri } from '../../api';
 import { tUi } from '../../i18n/ui';
@@ -342,6 +343,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [justSwitched, setJustSwitched] = useState(false);
   const [todayStats, setTodayStats] = useState<TodayStatsState>(INITIAL_TODAY_STATS);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const [hoveredHour, setHoveredHour] = useState<number | null>(null);
   const [accountsSortMode, setAccountsSortMode] = useState<AccountsSortMode>(
     () => readStoredAccountsSortMode() ?? 'health_default'
@@ -385,16 +387,17 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
         0,
         0
       ).getTime();
-      const report = await api
-        .getStatsReport({ startTsMs: startOfTodayMs, endTsMs: null })
-        .catch(() => null);
+      const report = await api.getStatsReport({ startTsMs: startOfTodayMs, endTsMs: null });
       if (report) {
+        setStatsError(null);
         setTodayStats(parseTodayReport(report));
       } else {
+        setStatsError(null);
         setTodayStats((prev) => ({ ...prev, loaded: true }));
       }
     } catch (e) {
-      console.warn('[MiniPopover] today stats failed:', e);
+      setStatsError(e instanceof Error ? e.message : String(e || 'Stats unavailable'));
+      setTodayStats((prev) => ({ ...prev, loaded: true }));
     }
     }
   }, []);
@@ -795,36 +798,42 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
       {/* ==================== 视图 A：多宿主账号快切视图 ==================== */}
       {viewMode === 'switch' ? (
         <>
-          {/* 2. 四宿主运行态切换胶囊 */}
+          {/* 2. 单宿主运行状态条（清爽对称，去除原 4 列空壳） */}
           <div className="px-3 pt-2.5 pb-1.5 shrink-0">
-            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-gray-200/70 dark:bg-white/[0.05] border border-gray-200/80 dark:border-white/[0.06]">
-              {hostTabs.map((h) => {
-                const Icon = h.icon;
-                const active = selectedHost === h.id;
-                return (
-                  <button
-                    key={h.id}
-                    onClick={() => {
-                      saveMiniHost(h.id);
-                      setSelectedHost(h.id);
-                    }}
-                    className={`py-1 px-1.5 rounded-lg text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                      active
-                        ? 'bg-white dark:bg-[#22242d] text-blue-600 dark:text-blue-400 shadow-sm'
-                        : 'text-gray-600 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
+            {hostTabs.map((h) => {
+              const Icon = h.icon;
+              return (
+                <div
+                  key={h.id}
+                  onClick={() => {
+                    saveMiniHost(h.id);
+                    setSelectedHost(h.id);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-white/[0.04] border border-gray-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Icon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="text-[11px] font-semibold text-gray-800 dark:text-zinc-100 truncate">
+                      Antigravity {h.label}
+                    </span>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[9.5px] font-medium shrink-0 ${
+                      h.live
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-gray-100 dark:bg-white/[0.06] text-gray-500 dark:text-zinc-400'
                     }`}
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        h.live ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-gray-400/60 dark:bg-zinc-600'
+                        h.live ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]' : 'bg-gray-400/70 dark:bg-zinc-500'
                       }`}
                     />
-                    <Icon className="w-3 h-3 shrink-0" />
-                    <span className="truncate">{h.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+                    <span>{h.live ? (lang.startsWith('zh') ? '运行中' : 'Live') : (lang.startsWith('zh') ? '待机' : 'Idle')}</span>
+                  </span>
+                </div>
+              );
+            })}
           </div>
 
           {/* 3. 当前宿主绑定账号与双池实时水位 */}
@@ -1204,6 +1213,27 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
                   </div>
                 ))}
               </div>
+            </div>
+          ) : statsError ? (
+            /* 统计服务异常时的可重试提示态（区分于无记录空态） */
+            <div className="flex-1 min-h-0 rounded-xl bg-amber-500/[0.06] border border-dashed border-amber-500/35 flex flex-col items-center justify-center text-center px-5 gap-2">
+              <div className="w-7 h-7 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                <AlertTriangle className="w-3.5 h-3.5" />
+              </div>
+              <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                {lang.startsWith('zh') ? '今日统计暂不可用' : 'Today stats unavailable'}
+              </div>
+              <p className="text-[9.5px] leading-relaxed font-mono text-amber-700/80 dark:text-amber-300/80 break-all line-clamp-2">
+                {statsError}
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadTodayStats()}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{lang.startsWith('zh') ? '重试' : 'Retry'}</span>
+              </button>
             </div>
           ) : (
             /* 今日尚无调用记录时的克制空状态 */

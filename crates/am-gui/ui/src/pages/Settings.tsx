@@ -92,15 +92,16 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
   });
   const [launchArgsText, setLaunchArgsText] = useState('');
 
-  // 系统遥测与默认路径信息
+  // 系统遥测与默认路径信息（未获取到真实数据时保持中性占位，避免误导）
+  const [systemInfoLoaded, setSystemInfoLoaded] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfo>({
-    db_size_bytes: 4500000,
-    db_size_formatted: '4.3 MB',
-    total_logged_requests: 2024,
-    memory_usage_mb: 28.4,
+    db_size_bytes: 0,
+    db_size_formatted: '--',
+    total_logged_requests: 0,
+    memory_usage_mb: 0,
     config_path: '~/.antigravity_tools/config.json',
-    app_installed: true,
-    app_path: '~/Library/Application Support/Antigravity/User/globalStorage',
+    app_installed: false,
+    app_path: '',
     app_live: false,
   });
 
@@ -354,6 +355,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         const sys = await api.getSystemInfo();
         if (sys) {
           setSystemInfo(sys);
+          setSystemInfoLoaded(true);
           if (sys.app_version) {
             setAppVersion(sys.app_version);
           }
@@ -594,12 +596,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
               {/* 界面与字体等比例缩放 */}
               <div className="flex flex-wrap items-center justify-between gap-4 py-1">
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
                       {tUi(lang, 'settings_ui_zoom_title')}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.06] text-[9.5px] font-mono text-gray-500 dark:text-zinc-400">
+                    <span className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.06] text-[9.5px] font-mono text-gray-500 dark:text-zinc-400 whitespace-nowrap shrink-0">
                       Cmd / Ctrl + / - / 0
                     </span>
                   </div>
@@ -650,8 +652,8 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               </div>
 
               {/* 静默配额轮询 */}
-              <div className="flex items-center justify-between gap-4 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="min-w-0">
                   <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
                     {tUi(lang, 'settings_polling_title')}
                   </div>
@@ -659,15 +661,16 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     {tUi(lang, 'settings_polling_desc')}
                   </div>
                 </div>
-                <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                <div className="inline-flex max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
                   {(['5m', '15m', '30m', 'manual'] as const).map((intv) => (
                     <button
                       key={intv}
+                      type="button"
                       onClick={() => {
                         setPollInterval(intv);
                         persistConfig({ pollInterval: intv });
                       }}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                         pollInterval === intv
                           ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
                           : 'text-gray-500 dark:text-zinc-400'
@@ -805,8 +808,8 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               </div>
 
               {/* 默认智能选号策略 */}
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="min-w-0">
                   <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
                     {tUi(lang, 'settings_default_strategy_title')}
                   </div>
@@ -814,7 +817,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     {tUi(lang, 'settings_default_strategy_desc')}
                   </div>
                 </div>
-                <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                <div className="inline-flex max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
                   {([
                     { id: 'max-quota', key: 'strategy_max_quota' },
                     { id: 'expiring-soon', key: 'strategy_expiring_soon' },
@@ -824,11 +827,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   ] as const).map((item) => (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => {
                         setDefaultStrategy(item.id);
                         persistConfig({ strategy: item.id });
                       }}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                         defaultStrategy === item.id
                           ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
                           : 'text-gray-500 dark:text-zinc-400'
@@ -841,8 +845,8 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               </div>
 
               {/* 默认偏好模型池 */}
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="min-w-0">
                   <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
                     {tUi(lang, 'settings_default_pool_title')}
                   </div>
@@ -850,7 +854,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     {tUi(lang, 'settings_default_pool_desc')}
                   </div>
                 </div>
-                <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                <div className="inline-flex max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
                   {([
                     { id: 'balanced', label: tUi(lang, 'pool_balanced') },
                     { id: 'claude', label: 'Claude' },
@@ -858,11 +862,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   ] as const).map((item) => (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => {
                         setDefaultPool(item.id);
                         persistConfig({ pool: item.id });
                       }}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                         defaultPool === item.id
                           ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
                           : 'text-gray-500 dark:text-zinc-400'
@@ -1092,11 +1097,11 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                       key={item.key}
                       className="p-2.5 rounded-xl bg-gray-50/80 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-2.5"
                     >
-                      <div className="flex items-center gap-2.5 min-w-[200px] shrink-0">
+                      <div className="flex items-center gap-2.5 md:w-[240px] lg:w-[260px] shrink-0">
                         <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                           <Icon className="w-3.5 h-3.5" />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <div className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100">
                             {item.name}
                           </div>
@@ -1135,11 +1140,11 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
                 {/* 客户端启动参数 (launch_args)：重启切号时自动透传 */}
                 <div className="p-2.5 rounded-xl bg-gray-50/80 dark:bg-white/[0.02] border border-gray-100 dark:border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-[200px] shrink-0">
+                  <div className="flex items-center gap-2.5 md:w-[240px] lg:w-[260px] shrink-0">
                     <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                       <Terminal className="w-3.5 h-3.5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[11px] font-semibold text-gray-900 dark:text-zinc-100">
                         {tUi(lang, 'settings_launch_args_title')}
                       </div>
@@ -1191,26 +1196,27 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="p-2.5 rounded-lg bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                   <span className="text-[9.5px] text-gray-400 block">{tUi(lang, 'settings_db_size')}</span>
-                  <span className="text-sm font-bold font-mono text-gray-900 dark:text-zinc-100">
-                    {systemInfo.db_size_formatted}
+                  <span className="text-sm font-bold font-mono tabular-nums text-gray-900 dark:text-zinc-100">
+                    {systemInfoLoaded ? systemInfo.db_size_formatted : '--'}
                   </span>
                 </div>
                 <div className="p-2.5 rounded-lg bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                   <span className="text-[9.5px] text-gray-400 block">{tUi(lang, 'settings_logged_reqs')}</span>
-                  <span className="text-sm font-bold font-mono text-blue-600 dark:text-blue-400">
-                    {systemInfo.total_logged_requests.toLocaleString()}
+                  <span className="text-sm font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                    {systemInfoLoaded ? systemInfo.total_logged_requests.toLocaleString() : '--'}
                   </span>
                 </div>
                 <div className="p-2.5 rounded-lg bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                   <span className="text-[9.5px] text-gray-400 block">{tUi(lang, 'settings_memory')}</span>
-                  <span className="text-sm font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                    {systemInfo.memory_usage_mb} MB
+                  <span className="text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {systemInfoLoaded ? `${systemInfo.memory_usage_mb} MB` : '--'}
                   </span>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100 dark:border-white/5">
                 <button
+                  type="button"
                   onClick={handleExportBackup}
                   className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
@@ -1218,6 +1224,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   <span>{tUi(lang, 'settings_export_backup')}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={handleImportBackup}
                   className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.06] dark:hover:bg-white/10 text-gray-800 dark:text-zinc-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
@@ -1225,8 +1232,9 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   <span>{tUi(lang, 'settings_import_backup')}</span>
                 </button>
                 <button
+                  type="button"
                   onClick={handlePruneLogs}
-                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-semibold flex items-center gap-1.5 transition-colors ml-auto cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-semibold flex items-center gap-1.5 transition-colors sm:ml-auto cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{tUi(lang, 'settings_prune_logs')}</span>

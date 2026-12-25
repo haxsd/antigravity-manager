@@ -26,6 +26,7 @@ import {
   Download,
   Clock,
   Sparkles,
+  Info,
 } from 'lucide-react';
 import {
   api,
@@ -614,7 +615,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   };
 
   return (
-    <div className="mx-auto max-w-[1120px] space-y-4 py-4">
+    <div className="mx-auto max-w-[1120px] px-1 sm:px-4 space-y-4 py-3">
       {/* ---------- 顶部状态栏 ---------- */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -689,6 +690,26 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           </button>
         </div>
       </div>
+
+      {/* ---------- 浏览器预览态引导 ---------- */}
+      {!isTauri() && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-xl border border-blue-500/25 bg-blue-500/[0.06] px-3.5 py-2.5 text-xs text-blue-800 dark:text-blue-200"
+        >
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+          <div className="min-w-0 leading-relaxed">
+            <span className="font-semibold">
+              {lang.startsWith('zh') ? '当前为浏览器预览模式：' : 'Browser preview mode: '}
+            </span>
+            <span>
+              {lang.startsWith('zh')
+                ? '选择本地工作区目录、启停桥接服务与生成配对码需在 Antigravity Manager 桌面客户端中操作。'
+                : 'Picking a local workspace folder, starting the bridge service, and pairing require the desktop app.'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* ---------- 横幅 ---------- */}
       {error && (

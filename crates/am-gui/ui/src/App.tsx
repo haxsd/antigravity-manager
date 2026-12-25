@@ -95,6 +95,51 @@ export function App() {
 
   const handleManualUpdateCheck = useCallback(() => {
     setUpdatePopoverOpen(true);
+    if (!isTauri()) {
+      setUpdateState((prev) => ({
+        phase: 'checking',
+        info: prev?.info ?? null,
+        install_channel: prev?.install_channel ?? 'native',
+        progress_pct: 0,
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        error: null,
+        banner_dismissed: false,
+        triggered_by_auto: false,
+        updated_via_brew: false,
+      }));
+      void api
+        .checkForUpdates()
+        .then((info) => {
+          setUpdateState({
+            phase: info.has_update ? 'available' : 'up_to_date',
+            info,
+            install_channel: info.install_channel ?? 'native',
+            progress_pct: 0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            error: null,
+            banner_dismissed: false,
+            triggered_by_auto: false,
+            updated_via_brew: false,
+          });
+        })
+        .catch((err) => {
+          setUpdateState((prev) => ({
+            phase: 'error',
+            info: prev?.info ?? null,
+            install_channel: prev?.install_channel ?? 'native',
+            progress_pct: 0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            error: String(err),
+            banner_dismissed: false,
+            triggered_by_auto: false,
+            updated_via_brew: false,
+          }));
+        });
+      return;
+    }
     void api.checkForUpdates().catch(() => {
       // 错误状态已由 Rust UpdateController 通过 updater://state 广播
     });
@@ -414,8 +459,16 @@ export function App() {
       />
 
       {/* 菜单栏下方内容画布 */}
-      <main className="app-scroll flex-1 overflow-y-auto px-4 py-2 relative">
-        <Suspense fallback={null}>{mainPageContent}</Suspense>
+      <main className="app-scroll flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-4 py-2 relative">
+        <Suspense
+          fallback={
+            <div className="w-full h-32 flex items-center justify-center">
+              <div className="w-5 h-5 rounded-full border-2 border-blue-500/25 border-t-blue-500 animate-spin" />
+            </div>
+          }
+        >
+          {mainPageContent}
+        </Suspense>
       </main>
     </div>
   );

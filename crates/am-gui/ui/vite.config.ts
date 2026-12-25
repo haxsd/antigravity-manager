@@ -1,5 +1,6 @@
 import { defineConfig, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -65,15 +66,35 @@ function antigravityDevApiPlugin(): Plugin {
 
         if (url === '/api/stats' && req.method === 'GET') {
           try {
-            const { execSync } = require('child_process');
-            const binPath = path.resolve(__dirname, '../../../target/debug/am');
-            const out = execSync(`"${binPath}" stats --json`, { encoding: 'utf-8' });
+            const binName = process.platform === 'win32' ? 'am.exe' : 'am';
+            const candidates = [
+              path.resolve(__dirname, '../../../target/debug', binName),
+              path.resolve(__dirname, '../../../target/release', binName),
+            ];
+            const binPath = candidates.find((p) => fs.existsSync(p));
+            if (!binPath) {
+              res.statusCode = 503;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(
+                JSON.stringify({
+                  error: 'am CLI binary not built (run cargo build -p am-cli)',
+                  code: 'CLI_NOT_BUILT',
+                })
+              );
+              return;
+            }
+            const out = execFileSync(binPath, ['stats', '--json'], {
+              encoding: 'utf-8',
+              timeout: 15000,
+              maxBuffer: 32 * 1024 * 1024,
+            });
             res.setHeader('Content-Type', 'application/json');
             res.end(out);
             return;
           } catch (e: any) {
             res.statusCode = 500;
-            res.end(JSON.stringify({ error: e.message }));
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: e?.message || 'stats command failed' }));
             return;
           }
         }
