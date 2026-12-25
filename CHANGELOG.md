@@ -5,6 +5,26 @@
 
 ---
 
+## v1.6.2 (2026-12-25)
+
+### 中文
+
+**全页面响应式布局重构、视觉层级与状态反馈优化**
+
+- **全局导航与更新弹窗修复**：重构单份响应式顶栏 DOM（避免重复挂载与窄屏溢出），中窄桌面自动收起品牌文字防撞、移动端切换为双行顶栏并支持横向滚动胶囊导航；改用 `useLayoutEffect` 同步滑块并补齐键盘 `:focus-visible` 焦点环；修复更新弹窗空版本号显示、窄屏 `120%` 缩放下左缘裁切及点击触发按钮时的收起/重开竞态，支持 `Escape` 与点击外部关闭。
+- **仪表盘与账号管理体验升级**：仪表盘深色切号中心补齐运行状态、策略与最近重置摘要以平衡留白，去除重复 `自动切号` 徽章，提升切号下拉层级（`z-[70]`），并优化 3 账号备用池的宽屏 3 列排布；账号管理页重构桌面单行/移动端分层工具栏消除重叠遮挡，放宽表格邮箱列并将通道徽标移至次行，切换按钮升级为带图标的「切换至 App / 已绑定 App」，筛选栏增加渐隐滚动提示；添加账号弹窗优化窄屏 Tab 排版与关闭按钮 `aria-label`。
+- **统计分析与悬浮小窗优化**：前端区分统计接口失败态（可重试错误横幅/卡片）与真实无数据空态；修复窄屏 5 个子页签与图例胶囊挤压换行；悬浮小窗顶部由 4 列空壳精简为单宿主 `Antigravity App` 状态条；修复开发态 Vite 插件调用 `am stats --json` 的 `ENOBUFS` 缓冲限制（兼容 Windows `am.exe` 与 `release` 回退）。
+- **远程桥接与系统设置抛光**：桥接页新增浏览器预览态提示横幅并修正窄屏留白；自定义执行模型卡片折叠态按钮稳居右上角；设置页统一应用路径与 `launch_args` 输入框左对齐，移除未加载时的硬编码占位数据（改显示 `--`），优化窄屏快捷键徽章、轮询间隔与选号策略分段条的横向滚动排布。
+
+### English
+
+**Full-Page Responsive Layout Overhaul, Visual Hierarchy, and State Feedback Polish**
+
+- **Navbar & Update Popover Fixes**: consolidated responsive navbar into a single DOM tree (avoiding duplicate mounts and narrow-viewport overflow) with desktop anti-collision brand collapsing and a two-row mobile layout; switched tab indicator sync to `useLayoutEffect` and restored keyboard `:focus-visible` rings; fixed empty version display in `UpdatePopover`, mobile clipping under 120% CSS zoom, and trigger-button toggle race, adding `Escape` and outside-click dismissal.
+- **Dashboard & Accounts Refinements**: balanced the Dashboard hero card with live host status, strategy, and next-reset summaries, removed duplicate auto-switch badges, raised the switch dropdown to `z-[70]`, and balanced 3-account reserve grids; refactored the Accounts toolbar for zero mobile overlap, widened table email columns while moving channel badges to the secondary row, upgraded switch buttons with clear icons and action labels, added fade-mask scroll cues to filters, and improved mobile tabs and close-button accessibility in `AddAccountDialog`.
+- **Stats & Mini Popover Improvements**: separated stats request failure states (with retry banners/cards) from empty data states; fixed mobile wrapping on the 5 sub-tabs and chart legend pills; replaced the unused 4-column mini popover host bar with a single `Antigravity App` status row; fixed Vite dev middleware `ENOBUFS` buffering for `am stats --json` (supporting Windows `am.exe` and `release` fallback).
+- **Bridge & Settings Polish**: added a browser-preview notice and mobile spacing fix in Bridge; anchored collapsed `ExecutorModelCard` actions to the top-right; aligned app path and `launch_args` inputs in Settings, replaced hardcoded initial storage metrics with neutral `--` placeholders, and prevented narrow-screen wrapping on shortcut badges and segmented controls.
+
 ## v1.6.1 (2026-12-24)
 
 ### 中文
