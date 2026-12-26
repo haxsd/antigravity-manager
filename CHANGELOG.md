@@ -5,6 +5,24 @@
 
 ---
 
+## v1.6.3 (2026-12-26)
+
+### 中文
+
+**远程桥接 OAuth 回调域名白名单、快照还原冲突保护与文档对齐**
+
+- **OAuth 回调域名白名单与严格校验**：`redirect_uri` 回调默认仅放行 Gemini / Claude / ChatGPT 官方回调主机及本机回环地址，新增 `BridgeConfig.allowed_redirect_hosts`（旧配置向后兼容），在桥接高级设置中支持按逗号分隔追加精确域名；保存配置时校验并规整为合法 DNS 主机名并保序去重，注册、授权页与授权提交阶段均复核白名单，并拒绝控制字符、反斜杠、`#fragment` 及用户信息伪装；修复 IPv6 回环主机名提取截断问题。
+- **快照还原前 SHA-256 冲突保护与孤儿清理**：快照元数据新增 `after_state`（改完后的文件 SHA-256 或已删除状态），还原时默认比对磁盘当前状态，检测到用户修改 / 删除 / 重建（含目录与悬空符号链接）时拒绝静默覆盖并支持 `force=true` 强制覆盖（兼容旧版无记录快照）；桌面端新增还原冲突确认弹窗，强制还原失败时在弹窗内直接展示错误并接入完整中英 i18n；所有写 / 删入口失败与批量 patch 回滚后自动清理孤儿快照，元数据改用原子写入，`.docx` 改为在阻塞线程直接基于内存字节计算哈希。
+- **工具提示与文档对齐**：未知工具报错时按大小写不敏感的编辑距离提示当前档位下最接近的可用工具（对空名与超长名短路）；修正 `docs/BRIDGE_GUIDE_ZH.md`、`docs/BRIDGE_GUIDE.md`、授权确认页与语言包中关于 `shell_exec` 的描述，明确其无命令白名单、`allow_network` 暂不拦截联网，以及超时时仅 Windows 结束整个进程树、macOS / Linux 终止主进程。
+
+### English
+
+**Remote Bridge OAuth Callback Allowlist, Snapshot Restore Conflict Protection, and Documentation Alignment**
+
+- **OAuth Callback Host Allowlist & Strict Validation**: restricted default `redirect_uri` callbacks to official Gemini / Claude / ChatGPT callback hosts and local loopback; added backward-compatible `BridgeConfig.allowed_redirect_hosts` configurable from Bridge advanced settings; validates, normalizes, and deduplicates DNS hostnames on save, re-checks the allowlist during registration, authorization page, and submit, rejects control characters, backslashes, `#fragment`, and userinfo spoofing, and fixes IPv6 loopback host extraction.
+- **Snapshot Restore SHA-256 Conflict Protection & Orphan Cleanup**: recorded post-edit `after_state` (SHA-256 or absent) in checkpoint metadata; restore now rejects silent overwrites when files were modified, deleted, or recreated (including directories and dangling symlinks) unless `force=true` is passed, while legacy snapshots without `after_state` restore as before; added a desktop conflict confirmation modal with inline force-restore error display and full zh/en i18n; discarded orphan checkpoints on write/delete failures and batch-patch rollbacks, switched metadata writes to `atomic_write`, and computed `.docx` hashes in memory on the blocking thread.
+- **Tool Hints & Doc Alignment**: unknown-tool errors now suggest the closest available tool for the active profile using case-insensitive edit distance (short-circuiting empty and overly long names); aligned `docs/BRIDGE_GUIDE_ZH.md`, `docs/BRIDGE_GUIDE.md`, the Power-mode consent page, and locale packs with actual `shell_exec` behavior (no command allowlist, `allow_network` reserved, process-tree kill on Windows vs. main process termination on macOS/Linux).
+
 ## v1.6.2 (2026-12-25)
 
 ### 中文
