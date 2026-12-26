@@ -1371,6 +1371,7 @@ pub async fn files_patch_docx(ctx: &ToolContext, args: &Value) -> Result<ToolOut
     atomic_write(&target, &repacked).map_err(|e| {
         format!("写入 .docx 失败（文件可能正被 Word / WPS 打开占用，请先关闭后重试）: {e}")
     })?;
+    super::fs_tools::record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
 
     ok(json!({
         "path": rel,

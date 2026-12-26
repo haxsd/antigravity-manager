@@ -157,6 +157,10 @@ pub struct BridgeConfig {
     /// 桥接运行且存在公网入口时，后台定期探测公网 /health 并在连续失败后自动重拉受管隧道
     #[serde(default = "default_true")]
     pub health_watch_enabled: bool,
+    /// 额外允许的 OAuth 回调域名（精确主机名匹配，如 `mcp.example.com`）；
+    /// 默认已放行 Gemini / Claude / ChatGPT 官方回调域名与本机回环地址
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_redirect_hosts: Vec<String>,
 }
 
 impl Default for BridgeConfig {
@@ -171,6 +175,7 @@ impl Default for BridgeConfig {
             auto_tunnel_funnel: false,
             public_url_override: None,
             health_watch_enabled: true,
+            allowed_redirect_hosts: Vec::new(),
         }
     }
 }

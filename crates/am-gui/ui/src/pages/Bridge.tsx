@@ -252,6 +252,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
   const [portInput, setPortInput] = useState('8787');
   const [publicOverride, setPublicOverride] = useState('');
+  const [redirectHosts, setRedirectHosts] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [tunnel, setTunnel] = useState<BridgeTunnelStatus | null>(null);
@@ -269,6 +270,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const [checkpoints, setCheckpoints] = useState<BridgeCheckpointSummary[]>([]);
   const [audit, setAudit] = useState<BridgeAuditEntry[]>([]);
   const [diff, setDiff] = useState<BridgeCheckpointDiff | null>(null);
+  const [restoreConflict, setRestoreConflict] = useState<{ id: string; message: string } | null>(null);
 
   const noticeTimer = useRef<number | null>(null);
 
@@ -282,6 +284,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
     setConfig(cfg);
     setPortInput(String(cfg.port));
     setPublicOverride(cfg.public_url_override ?? '');
+    setRedirectHosts((cfg.allowed_redirect_hosts ?? []).join(', '));
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -418,7 +421,11 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
       if (!Number.isInteger(port) || port < 1024 || port > 65535) {
         throw new Error(t('bridge_port_invalid'));
       }
-      await patchConfig({ port, public_url_override: publicOverride.trim() || null });
+      const allowed_redirect_hosts = redirectHosts
+        .split(/[\s,，]+/)
+        .map((h) => h.trim())
+        .filter(Boolean);
+      await patchConfig({ port, public_url_override: publicOverride.trim() || null, allowed_redirect_hosts });
       flash(t('bridge_saved'));
     });
 
@@ -507,9 +514,19 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
       setStatus(await api.bridgeGetStatus());
     });
 
-  const handleRestore = (id: string) =>
+  const handleRestore = (id: string, force = false) =>
     run(`restore-${id}`, async () => {
-      await api.bridgeRestoreCheckpoint(id);
+      try {
+        await api.bridgeRestoreCheckpoint(id, force);
+      } catch (e) {
+        const msg = String(e).replace(/^Error:\s*/, '');
+        if (!force && msg.startsWith('restore conflict:')) {
+          setRestoreConflict({ id, message: msg.replace(/^restore conflict:\s*/, '') });
+          return;
+        }
+        throw e;
+      }
+      setRestoreConflict(null);
       flash(t('bridge_restored'));
       void refreshActivity();
     });
@@ -1398,6 +1415,20 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
               )}
             </div>
 
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-500 dark:text-zinc-500">
+                {isZh
+                  ? '额外允许的 OAuth 回调域名（逗号分隔；已默认放行 Gemini / Claude / ChatGPT 与本机回环，随下方「保存」生效）'
+                  : 'Extra allowed OAuth callback hosts (comma separated; Gemini / Claude / ChatGPT and loopback are allowed by default; saved with the button below)'}
+              </label>
+              <input
+                value={redirectHosts}
+                onChange={(e) => setRedirectHosts(e.target.value)}
+                placeholder="mcp.example.com"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 outline-none focus:border-blue-400 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-zinc-200"
+              />
+            </div>
+
             <div className="grid grid-cols-1 items-end gap-2 md:grid-cols-[160px_1fr_auto]">
               <div>
                 <label className="mb-1 block text-[11px] text-slate-500 dark:text-zinc-500">
@@ -1432,6 +1463,44 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           </div>
         )}
       </section>
+
+      {/* ---------- 还原冲突确认 ---------- */}
+      {restoreConflict && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setRestoreConflict(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl dark:border-white/[0.08] dark:bg-[#141419]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="h-4 w-4" />
+              {isZh ? '文件在 AI 改动后又被改过' : 'File changed after the AI edit'}
+            </div>
+            <p className="mt-2 break-all text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
+              {restoreConflict.message}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button onClick={() => setRestoreConflict(null)} className={ghostBtn}>
+                {isZh ? '取消' : 'Cancel'}
+              </button>
+              <button
+                onClick={() => void handleRestore(restoreConflict.id, true)}
+                disabled={busy === `restore-${restoreConflict.id}`}
+                className={darkBtn}
+              >
+                {busy === `restore-${restoreConflict.id}` ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                {isZh ? '强制还原' : 'Force restore'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ---------- Diff 弹窗 ---------- */}
       {diff && (

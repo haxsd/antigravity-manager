@@ -65,6 +65,7 @@ fn setup(profile: &str) -> Fixture {
         auto_tunnel_funnel: false,
         public_url_override: None,
         health_watch_enabled: false,
+        allowed_redirect_hosts: Vec::new(),
     };
     manager.set_config(cfg);
 
@@ -279,6 +280,57 @@ async fn patch_creates_restorable_checkpoint() {
         &ctx,
         "checkpoints_manage",
         &json!({"action": "restore", "id": cp_id}),
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::read_to_string(fx.workspace.join("README.md"))
+        .unwrap()
+        .contains("hello bridge"));
+}
+
+#[tokio::test]
+async fn restore_refuses_to_overwrite_manual_edits_unless_forced() {
+    let fx = setup("standard");
+    let ctx = ctx_of(&fx.manager);
+    let out = output_text(
+        call_tool(
+            &ctx,
+            "files_write",
+            &json!({"path": "README.md", "content": "ai version\n"}),
+        )
+        .await
+        .unwrap(),
+    );
+    let cp_id = serde_json::from_str::<Value>(&out).unwrap()["checkpoint_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 用户在 AI 改完后又手动改了文件
+    std::fs::write(fx.workspace.join("README.md"), "user version\n").unwrap();
+
+    let err = call_tool(
+        &ctx,
+        "checkpoints_manage",
+        &json!({"action": "restore", "id": cp_id}),
+    )
+    .await
+    .unwrap_err();
+    let v: Value = serde_json::from_str(&err).expect("冲突应返回结构化 JSON");
+    assert_eq!(v["error"], "restore_conflict");
+    assert_eq!(v["conflicts"][0]["path"], "README.md");
+    assert_eq!(v["conflicts"][0]["reason"], "modified");
+    assert_eq!(
+        std::fs::read_to_string(fx.workspace.join("README.md")).unwrap(),
+        "user version\n"
+    );
+
+    // 桌面端同样拦截，force 后覆盖
+    assert!(fx.manager.restore_checkpoint(&cp_id, false).is_err());
+    call_tool(
+        &ctx,
+        "checkpoints_manage",
+        &json!({"action": "restore", "id": cp_id, "force": true}),
     )
     .await
     .unwrap();
@@ -699,6 +751,29 @@ async fn oauth_register_validates_inputs_and_rate_limits() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // 不在白名单内的 https 域名 → 400
+    let resp = register(
+        "other".to_string(),
+        vec!["https://mcp.partner.dev/cb".to_string()],
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "未放行的 https 域名应被拒"
+    );
+
+    // 在桥接配置里追加额外允许的域名后放行
+    let mut cfg = fx.manager.config();
+    cfg.allowed_redirect_hosts = vec!["mcp.partner.dev".to_string()];
+    fx.manager.set_config(cfg);
+    let resp = register(
+        "other".to_string(),
+        vec!["https://mcp.partner.dev/cb".to_string()],
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED, "额外允许的域名应放行");
 
     // 连续注册达到阈值后触发 429
     let mut last = StatusCode::CREATED;
@@ -1226,7 +1301,7 @@ async fn files_patch_docx_preserves_assets_and_supports_diff_and_rollback() {
     assert!(diff.diff.contains("+第一章 选题背景与意义"));
 
     // 5. 一键回滚完全还原原字节
-    fx.manager.restore_checkpoint(&cp_id).unwrap();
+    fx.manager.restore_checkpoint(&cp_id, false).unwrap();
     assert_eq!(std::fs::read(&docx_path).unwrap(), orig_bytes);
 }
 
@@ -1266,7 +1341,7 @@ async fn switching_workspace_isolates_checkpoints() {
     // 切工作区后：旧快照既不可列举，也不可 diff 或 restore
     assert!(fx.manager.list_checkpoints(50).unwrap().is_empty());
     assert!(fx.manager.checkpoint_diff(&cp_id).is_err());
-    assert!(fx.manager.restore_checkpoint(&cp_id).is_err());
+    assert!(fx.manager.restore_checkpoint(&cp_id, false).is_err());
 
     // MCP 侧 checkpoints_manage 同样隔离
     let ctx2 = ctx_of(&fx.manager);
