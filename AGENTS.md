@@ -42,8 +42,18 @@ node scripts/prepare-sidecar.mjs
 cargo build --release -p am-gui
 ```
 
-- 测试：`cargo test --release -p am-core`（按需加 `-p am-bridge` / `-p am-gui` / `-p am-local-usage` / `-p am-proxy`）。日常只跑改动相关模块，不跑全量。
+- 测试：日常快速内循环用 `cargo test --quiet -p <crate> --test <target>`（避免反复触发 `--release` LTO 编译）；发布前/全量校验用 `cargo test --release -p am-core`（按需加 `-p am-bridge` / `-p am-gui` / `-p am-local-usage` / `-p am-proxy` / `-p am-executor`）。
+- 前端纯逻辑测试：`npm --prefix crates/am-gui/ui test`（或单文件 `node --test --test-reporter=dot <file>`）。
 - 发布前预检（仅发布时）：`cargo fmt -- --check`、`cargo clippy --all-targets --all-features`、`npm run build`。
+
+## 测试规矩
+
+- **两层测试 + 增量落地**：不批量重写存量测试，所有新增/改写测试按两层组织：
+  - 核心规则层（纯逻辑，毫秒级）：`am-core` 配置兼容（无 `deny_unknown_fields`）与 `SwitchEngine` 边界、`am-executor` 三协议转换/`ReplayCache`/清洗、前端 `utils/` 与统计范围等无头纯函数，重点测极值与不变量。
+  - 边界契约层：`am-bridge` 目录沙箱/敏感黑名单/三档权限拒绝路径、`am-executor` 回环隔离与清理残留，直接走公开边界与真实轻量状态。
+- **Rust 新测试外置**：新测试优先放到 `crates/*/tests/*.rs` 或 `#[cfg(test)] #[path = "..._test.rs"] mod tests;`，避免继续膨胀 `src/*.rs` 内联测试。
+- **UI 严守 Humble View**：React 页面组件不写 DOM Mock 或快照单测，只把可复用计算/状态逻辑抽为纯函数用原生 `node:test` 测。
+- **红线与错题本**：禁止 Mock 项目内部模块、禁止生产代码加测试专用分支/后门（如 `/__reset`、`NODE_ENV === 'test'`）或无理由空 `catch {}`；新修 Bug 补 1 条边界用例；编码期不删改或放宽既有断言。
 
 ## 提交
 
