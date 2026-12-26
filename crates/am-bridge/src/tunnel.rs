@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
@@ -17,14 +17,45 @@ pub struct TunnelStatus {
     pub public_url: Option<String>,
     pub funnel_active: bool,
     pub funnel_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EnableFunnelResult {
     pub ok: bool,
+    #[serde(default)]
+    pub pending_approval: bool,
     pub activation_url: Option<String>,
     pub message: String,
     pub status: TunnelStatus,
+}
+
+/// 受管 Tailscale Funnel 浏览器审批状态快照（供前端实时展示与取消）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FunnelActivationSnapshot {
+    /// "idle" | "starting" | "awaiting_approval" | "completed" | "failed"
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+impl Default for FunnelActivationSnapshot {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            activation_url: None,
+            message: None,
+            started_at: None,
+            expires_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -168,10 +199,21 @@ pub fn find_tailscale_bin() -> Option<PathBuf> {
         }
     }
     let fixed: Vec<PathBuf> = if cfg!(windows) {
-        vec![
-            PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe"),
-            PathBuf::from(r"C:\Program Files (x86)\Tailscale\tailscale.exe"),
-        ]
+        let mut paths = Vec::new();
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            paths.push(PathBuf::from(pf).join("Tailscale").join("tailscale.exe"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            paths.push(PathBuf::from(pf86).join("Tailscale").join("tailscale.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join("Tailscale").join("tailscale.exe"));
+        }
+        paths.push(PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe"));
+        paths.push(PathBuf::from(
+            r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+        ));
+        paths
     } else if cfg!(target_os = "macos") {
         vec![
             PathBuf::from("/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
@@ -186,28 +228,98 @@ pub fn find_tailscale_bin() -> Option<PathBuf> {
     fixed.into_iter().find(|p| p.is_file())
 }
 
-async fn run_tailscale(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let bin = find_tailscale_bin().ok_or_else(|| "未安装 Tailscale".to_string())?;
-    let mut cmd = tokio::process::Command::new(bin);
+const MAX_CAPTURE_BYTES: usize = 128 * 1024;
+
+async fn read_stream_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    buf
+}
+
+/// 执行一次性命令并带超时强杀回收，防止 Windows 下因 Future 被 drop 留下孤儿进程。
+pub(crate) async fn run_command_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| "tailscale 命令超时".to_string())?
-        .map_err(|e| e.to_string())?;
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    Ok(text)
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        match stdout {
+            Some(s) => read_stream_capped(s, MAX_CAPTURE_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+    let stderr_task = tokio::spawn(async move {
+        match stderr {
+            Some(s) => read_stream_capped(s, MAX_CAPTURE_BYTES).await,
+            None => Vec::new(),
+        }
+    });
+
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(_status)) => {
+            let stdout_bytes = tokio::time::timeout(Duration::from_secs(2), stdout_task)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let stderr_bytes = tokio::time::timeout(Duration::from_secs(2), stderr_task)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let mut text = String::from_utf8_lossy(&stdout_bytes).into_owned();
+            text.push_str(&String::from_utf8_lossy(&stderr_bytes));
+            Ok(text)
+        }
+        Ok(Err(e)) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stdout_task.abort();
+            stderr_task.abort();
+            Err(e.to_string())
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stdout_task.abort();
+            stderr_task.abort();
+            Err("tailscale 命令超时".to_string())
+        }
+    }
+}
+
+async fn run_tailscale(args: &[&str], timeout: Duration) -> Result<String, String> {
+    let bin = find_tailscale_bin().ok_or_else(|| "未安装 Tailscale".to_string())?;
+    run_command_with_timeout(&bin, args, timeout).await
 }
 
 /// 探测 Tailscale 状态与 Funnel 映射。
+/// 只要找到可执行文件即返回 `installed = true`，避免守护进程暂未就绪时前端继续误显示未安装。
 pub async fn detect_tailscale(port: u16) -> Result<TunnelStatus, String> {
     if find_tailscale_bin().is_none() {
         return Ok(TunnelStatus {
@@ -216,10 +328,17 @@ pub async fn detect_tailscale(port: u16) -> Result<TunnelStatus, String> {
             ..Default::default()
         });
     }
-    let status_json = run_tailscale(&["status", "--json"], Duration::from_secs(8)).await?;
     let mut out = TunnelStatus {
         installed: true,
         ..Default::default()
+    };
+    let status_json = match run_tailscale(&["status", "--json"], Duration::from_secs(8)).await {
+        Ok(s) => s,
+        Err(e) => {
+            out.backend_state = "error".into();
+            out.error = Some(e);
+            return Ok(out);
+        }
     };
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&status_json) {
         out.backend_state = v
@@ -238,37 +357,253 @@ pub async fn detect_tailscale(port: u16) -> Result<TunnelStatus, String> {
             out.public_url = Some(format!("https://{dns}"));
             out.dns_name = Some(dns);
         }
+    } else {
+        out.backend_state = "unknown".into();
+        let first_line = status_json
+            .lines()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .map(|l| l.to_string());
+        out.error =
+            Some(first_line.unwrap_or_else(|| "无法解析 tailscale status 输出".to_string()));
     }
-    let funnel_text = run_tailscale(&["funnel", "status"], Duration::from_secs(8))
-        .await
-        .unwrap_or_default();
-    let lowered = funnel_text.to_ascii_lowercase();
-    let loopbacks = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    // 优先定位指向本端口的行（127.0.0.1 或 localhost）
-    out.funnel_target = funnel_text
-        .lines()
-        .map(|l| l.trim())
-        .find(|l| loopbacks.iter().any(|n| l.contains(n.as_str())))
-        .map(|l| l.to_string());
-    if out.funnel_target.is_none() {
-        // 回填实际代理目标，便于 UI 发现端口不匹配
+    if out.backend_state == "Running" {
+        let funnel_text = run_tailscale(&["funnel", "status"], Duration::from_secs(8))
+            .await
+            .unwrap_or_default();
+        let lowered = funnel_text.to_ascii_lowercase();
+        let loopbacks = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        // 优先定位指向本端口的行（127.0.0.1 或 localhost）
         out.funnel_target = funnel_text
             .lines()
             .map(|l| l.trim())
-            .find(|l| l.contains("http://127.0.0.1:") || l.contains("http://localhost:"))
+            .find(|l| loopbacks.iter().any(|n| l.contains(n.as_str())))
             .map(|l| l.to_string());
+        if out.funnel_target.is_none() {
+            // 回填实际代理目标，便于 UI 发现端口不匹配
+            out.funnel_target = funnel_text
+                .lines()
+                .map(|l| l.trim())
+                .find(|l| l.contains("http://127.0.0.1:") || l.contains("http://localhost:"))
+                .map(|l| l.to_string());
+        }
+        // 只有 Funnel 确实开启且指向本端口时才算活跃
+        out.funnel_active = lowered.contains("funnel on")
+            && out
+                .funnel_target
+                .as_deref()
+                .map(|t| loopbacks.iter().any(|n| t.contains(n.as_str())))
+                .unwrap_or(false);
     }
-    // 只有 Funnel 确实开启且指向本端口时才算活跃
-    out.funnel_active = lowered.contains("funnel on")
-        && out
-            .funnel_target
-            .as_deref()
-            .map(|t| loopbacks.iter().any(|n| t.contains(n.as_str())))
-            .unwrap_or(false);
     Ok(out)
 }
 
+/// `tailscale funnel --bg` 初步等待结果：完成、等待浏览器批准（持有子进程）或超时（子进程已强杀）。
+pub enum FunnelBeginOutcome {
+    Completed {
+        output: String,
+    },
+    AwaitingApproval {
+        activation_url: String,
+        child: Box<Child>,
+        drain_tasks: Vec<tokio::task::JoinHandle<()>>,
+    },
+    TimedOut {
+        partial_output: String,
+    },
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && matches!(chars.peek(), Some('[')) {
+            chars.next();
+            while let Some(&next) = chars.peek() {
+                chars.next();
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 从文本中提取 Tailscale Funnel 授权 URL。
+/// 流式读取（`eof = false`）时只有遇到明确终止符才认定 URL 已完整，避免 chunk 截断。
+pub fn extract_complete_activation_url(text: &str, eof: bool) -> Option<String> {
+    let cleaned = strip_ansi(text);
+    const PREFIX: &str = "https://login.tailscale.com/";
+    let start = cleaned.find(PREFIX)?;
+    let tail = &cleaned[start..];
+    let mut end = tail.len();
+    let mut found_terminator = false;
+    for (idx, ch) in tail.char_indices() {
+        if ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | ')' | ']') {
+            end = idx;
+            found_terminator = true;
+            break;
+        }
+    }
+    if !eof && !found_terminator {
+        return None;
+    }
+    let candidate = tail[..end].trim_end_matches(['.', ',', ';', ':', ')', ']', '>']);
+    if candidate.len() <= PREFIX.len() {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+pub fn extract_activation_url(text: &str) -> Option<String> {
+    extract_complete_activation_url(text, true)
+}
+
+async fn read_chunks<R: AsyncRead + Unpin>(mut reader: R, tx: mpsc::Sender<Vec<u8>>) {
+    let mut buf = [0u8; 2048];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// 流式启动命令并在发现授权链接后立刻返回存活子进程句柄（供上层受管等待浏览器批准）。
+pub(crate) async fn begin_command_for_activation(
+    bin: &Path,
+    args: &[&str],
+    initial_wait: Duration,
+) -> Result<FunnelBeginOutcome, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout 不可用".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr 不可用".to_string())?;
+
+    let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(64);
+    let mut stdout_task = Some(tokio::spawn(read_chunks(stdout, chunk_tx.clone())));
+    let mut stderr_task = Some(tokio::spawn(read_chunks(stderr, chunk_tx.clone())));
+    drop(chunk_tx);
+
+    const MAX_ACCUM: usize = 64 * 1024;
+    let mut accumulated = Vec::with_capacity(4096);
+    let deadline = tokio::time::Instant::now() + initial_wait;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let partial_text = String::from_utf8_lossy(&accumulated).into_owned();
+            if let Some(url) = extract_complete_activation_url(&partial_text, true) {
+                let channel_drain =
+                    tokio::spawn(async move { while chunk_rx.recv().await.is_some() {} });
+                let mut drain_tasks = vec![channel_drain];
+                if let Some(t) = stdout_task.take() {
+                    drain_tasks.push(t);
+                }
+                if let Some(t) = stderr_task.take() {
+                    drain_tasks.push(t);
+                }
+                return Ok(FunnelBeginOutcome::AwaitingApproval {
+                    activation_url: url,
+                    child: Box::new(child),
+                    drain_tasks,
+                });
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            if let Some(t) = stdout_task.take() {
+                t.abort();
+            }
+            if let Some(t) = stderr_task.take() {
+                t.abort();
+            }
+            return Ok(FunnelBeginOutcome::TimedOut {
+                partial_output: partial_text,
+            });
+        }
+
+        match tokio::time::timeout(remaining, chunk_rx.recv()).await {
+            Ok(Some(bytes)) => {
+                if accumulated.len() < MAX_ACCUM {
+                    let take = (MAX_ACCUM - accumulated.len()).min(bytes.len());
+                    accumulated.extend_from_slice(&bytes[..take]);
+                }
+                let text = String::from_utf8_lossy(&accumulated);
+                if let Some(url) = extract_complete_activation_url(&text, false) {
+                    let channel_drain =
+                        tokio::spawn(async move { while chunk_rx.recv().await.is_some() {} });
+                    let mut drain_tasks = vec![channel_drain];
+                    if let Some(t) = stdout_task.take() {
+                        drain_tasks.push(t);
+                    }
+                    if let Some(t) = stderr_task.take() {
+                        drain_tasks.push(t);
+                    }
+                    return Ok(FunnelBeginOutcome::AwaitingApproval {
+                        activation_url: url,
+                        child: Box::new(child),
+                        drain_tasks,
+                    });
+                }
+            }
+            Ok(None) => {
+                match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                    }
+                }
+                if let Some(t) = stdout_task.take() {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task.take() {
+                    t.abort();
+                }
+                return Ok(FunnelBeginOutcome::Completed {
+                    output: String::from_utf8_lossy(&accumulated).into_owned(),
+                });
+            }
+            Err(_) => continue,
+        }
+    }
+}
+
+/// 启动 `tailscale funnel --bg <port>` 并流式等待授权链接或完成。
+pub async fn begin_funnel_enable(
+    port: u16,
+    initial_wait: Duration,
+) -> Result<FunnelBeginOutcome, String> {
+    let bin = find_tailscale_bin().ok_or_else(|| "未安装 Tailscale".to_string())?;
+    let port_str = port.to_string();
+    begin_command_for_activation(&bin, &["funnel", "--bg", &port_str], initial_wait).await
+}
+
 /// 启用 Funnel（首次可能需要用户点击激活链接）。
+/// 无状态包装：若子进程仍在等待批准会立刻强杀回收，由上层受管流程按需接管。
 pub async fn enable_funnel(port: u16) -> Result<EnableFunnelResult, String> {
     if find_tailscale_bin().is_none() {
         return Ok(EnableFunnelResult {
@@ -277,58 +612,90 @@ pub async fn enable_funnel(port: u16) -> Result<EnableFunnelResult, String> {
             ..Default::default()
         });
     }
-    let port_str = port.to_string();
-    let text = match run_tailscale(&["funnel", "--bg", &port_str], Duration::from_secs(12)).await {
-        Ok(t) => t,
-        Err(e) => {
+    match begin_funnel_enable(port, Duration::from_secs(12)).await {
+        Ok(FunnelBeginOutcome::AwaitingApproval {
+            activation_url,
+            mut child,
+            drain_tasks,
+        }) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            for task in drain_tasks {
+                task.abort();
+            }
             let status = detect_tailscale(port).await.unwrap_or_default();
-            return Ok(EnableFunnelResult {
+            Ok(EnableFunnelResult {
                 ok: false,
-                message: e,
+                pending_approval: false,
+                activation_url: Some(activation_url),
+                message: "请在浏览器中点击链接，为本机开启 Tailscale Funnel".into(),
+                status,
+            })
+        }
+        Ok(FunnelBeginOutcome::Completed { output }) => {
+            if let Some(url) = extract_complete_activation_url(&output, true) {
+                let status = detect_tailscale(port).await.unwrap_or_default();
+                return Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: false,
+                    activation_url: Some(url),
+                    message: "请在浏览器中点击链接，为本机开启 Tailscale Funnel".into(),
+                    status,
+                });
+            }
+            let status = detect_tailscale(port).await.unwrap_or_default();
+            let ok = status.funnel_active;
+            Ok(EnableFunnelResult {
+                ok,
+                pending_approval: false,
+                message: if ok {
+                    "Funnel 已启用".to_string()
+                } else {
+                    output
+                        .lines()
+                        .map(|l| l.trim())
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("Funnel 启用失败")
+                        .to_string()
+                },
                 status,
                 ..Default::default()
-            });
+            })
         }
-    };
-    if let Some(url) = extract_activation_url(&text) {
-        let status = detect_tailscale(port).await.unwrap_or_default();
-        return Ok(EnableFunnelResult {
-            ok: false,
-            activation_url: Some(url),
-            message: "请在浏览器中点击链接，为本机开启 Tailscale Funnel".into(),
-            status,
-        });
-    }
-    let status = detect_tailscale(port).await.unwrap_or_default();
-    let ok = status.funnel_active;
-    Ok(EnableFunnelResult {
-        ok,
-        message: if ok {
-            "Funnel 已启用".to_string()
-        } else {
-            text.lines()
+        Ok(FunnelBeginOutcome::TimedOut { partial_output }) => {
+            let status = detect_tailscale(port).await.unwrap_or_default();
+            let detail = partial_output
+                .lines()
                 .map(|l| l.trim())
-                .find(|l| !l.is_empty())
-                .unwrap_or("Funnel 启用失败")
-                .to_string()
-        },
-        status,
-        ..Default::default()
-    })
+                .find(|l| !l.is_empty());
+            let message = match detail {
+                Some(line) => format!("tailscale 命令超时（已自动清理子进程）: {line}"),
+                None => "tailscale 命令超时（已自动清理子进程）".to_string(),
+            };
+            Ok(EnableFunnelResult {
+                ok: false,
+                pending_approval: false,
+                activation_url: None,
+                message,
+                status,
+            })
+        }
+        Err(e) => {
+            let status = detect_tailscale(port).await.unwrap_or_default();
+            Ok(EnableFunnelResult {
+                ok: false,
+                pending_approval: false,
+                activation_url: None,
+                message: e,
+                status,
+            })
+        }
+    }
 }
 
 /// 关闭 Funnel 的 443 映射。
 pub async fn disable_funnel() -> Result<String, String> {
     run_tailscale(&["funnel", "--https=443", "off"], Duration::from_secs(10)).await
-}
-
-pub fn extract_activation_url(text: &str) -> Option<String> {
-    let start = text.find("https://login.tailscale.com/")?;
-    let tail = &text[start..];
-    let end = tail
-        .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '<')
-        .unwrap_or(tail.len());
-    Some(tail[..end].to_string())
 }
 
 /// 受管 cloudflared 可执行文件落盘路径：`<base_dir>/bin/cloudflared[.exe]`。
@@ -730,6 +1097,188 @@ mod tests {
             Some("https://login.tailscale.com/f/funnel?node=abc&x=1")
         );
         assert_eq!(extract_activation_url("no url here"), None);
+    }
+
+    #[test]
+    fn extract_complete_activation_url_handles_chunks_ansi_and_trailing_punctuation() {
+        // 流式 chunk 截断在 URL 中途且无终止符时，不应误判为完整 URL
+        assert_eq!(
+            extract_complete_activation_url(
+                "To enable Funnel, visit: https://login.tailscale.com/f/funnel?node=ab",
+                false
+            ),
+            None
+        );
+        // 遇到终止符后立即可提取
+        assert_eq!(
+            extract_complete_activation_url(
+                "To enable Funnel, visit: https://login.tailscale.com/f/funnel?node=abc&x=1\n",
+                false
+            )
+            .as_deref(),
+            Some("https://login.tailscale.com/f/funnel?node=abc&x=1")
+        );
+        // 清洗 ANSI 序列与括号/句末标点
+        assert_eq!(
+            extract_complete_activation_url(
+                "\x1b[1mVisit:\x1b[0m (https://login.tailscale.com/f/funnel?node=abc).",
+                false
+            )
+            .as_deref(),
+            Some("https://login.tailscale.com/f/funnel?node=abc")
+        );
+        // eof 兜底允许无终止符，但拒绝空路径
+        assert_eq!(
+            extract_complete_activation_url(
+                "visit https://login.tailscale.com/f/funnel?node=nolf",
+                true
+            )
+            .as_deref(),
+            Some("https://login.tailscale.com/f/funnel?node=nolf")
+        );
+        assert_eq!(
+            extract_complete_activation_url("https://login.tailscale.com/", true),
+            None
+        );
+    }
+
+    #[cfg(test)]
+    fn script_command(script: &str) -> (PathBuf, Vec<String>) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    "-NoProfile".to_string(),
+                    "-NonInteractive".to_string(),
+                    "-Command".to_string(),
+                    script.to_string(),
+                ],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (
+                PathBuf::from("sh"),
+                vec!["-c".to_string(), script.to_string()],
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_command_streams_activation_url_and_child_can_be_reaped() {
+        let script = if cfg!(windows) {
+            "[Console]::Out.WriteLine('https://login.tailscale.com/f/funnel?node=test123'); Start-Sleep -Seconds 30"
+        } else {
+            "printf '%s\\n' 'https://login.tailscale.com/f/funnel?node=test123'; exec sleep 30"
+        };
+        let (bin, args) = script_command(script);
+        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+        let started = Instant::now();
+        let outcome = begin_command_for_activation(&bin, &args_ref, Duration::from_secs(10))
+            .await
+            .expect("begin_command_for_activation should spawn");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "should capture URL immediately without waiting for 30s sleep, elapsed={elapsed:?}"
+        );
+        match outcome {
+            FunnelBeginOutcome::AwaitingApproval {
+                activation_url,
+                mut child,
+                drain_tasks,
+            } => {
+                assert_eq!(
+                    activation_url,
+                    "https://login.tailscale.com/f/funnel?node=test123"
+                );
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                for task in drain_tasks {
+                    task.abort();
+                }
+                assert!(
+                    matches!(child.try_wait(), Ok(Some(_))),
+                    "child process must be reaped after kill+wait"
+                );
+            }
+            other => panic!(
+                "expected AwaitingApproval, got {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn begin_command_captures_url_without_newline_at_deadline() {
+        let script = if cfg!(windows) {
+            "[Console]::Out.Write('https://login.tailscale.com/f/funnel?node=nolf'); Start-Sleep -Seconds 30"
+        } else {
+            "printf '%s' 'https://login.tailscale.com/f/funnel?node=nolf'; exec sleep 30"
+        };
+        let (bin, args) = script_command(script);
+        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+        let outcome = begin_command_for_activation(&bin, &args_ref, Duration::from_secs(3))
+            .await
+            .expect("begin_command_for_activation should spawn");
+        match outcome {
+            FunnelBeginOutcome::AwaitingApproval {
+                activation_url,
+                mut child,
+                drain_tasks,
+            } => {
+                assert_eq!(
+                    activation_url,
+                    "https://login.tailscale.com/f/funnel?node=nolf"
+                );
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                for task in drain_tasks {
+                    task.abort();
+                }
+            }
+            other => panic!(
+                "expected AwaitingApproval at deadline, got {:?}",
+                std::mem::discriminant(&other)
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_blocked_command_promptly() {
+        let script = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "exec sleep 30"
+        };
+        let (bin, args) = script_command(script);
+        let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+        let started = Instant::now();
+        let res = run_command_with_timeout(&bin, &args_ref, Duration::from_millis(400)).await;
+        assert!(res.is_err(), "blocked command should time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timeout should return promptly after killing child, elapsed={:?}",
+            started.elapsed()
+        );
+
+        let started2 = Instant::now();
+        let outcome = begin_command_for_activation(&bin, &args_ref, Duration::from_millis(400))
+            .await
+            .expect("spawn should succeed");
+        assert!(
+            matches!(outcome, FunnelBeginOutcome::TimedOut { .. }),
+            "blocked command without URL should return TimedOut"
+        );
+        assert!(
+            started2.elapsed() < Duration::from_secs(3),
+            "begin_command timeout should return promptly, elapsed={:?}",
+            started2.elapsed()
+        );
     }
 
     #[test]

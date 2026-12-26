@@ -30,7 +30,7 @@ A multi-account switcher, remote MCP bridge & custom executor model tool for the
 
 ### Built-in Remote MCP Bridge
 
-- **Connect Web AI to a Local Folder**: Guided 3-step setup lets Gemini / Claude on the web safely read and write one folder you choose.
+- **Connect Web AI to a Local Folder**: guided in-app setup (single primary path: zero-config Cloudflare Quick Tunnel by default, or Tailscale Funnel with automatic browser approval wait; Standard read-write default with risk confirmation before Full development) lets Gemini / Claude on the web safely access one folder you choose.
 - **Native Documents & Images**: Built-in `.docx` / `.pdf` text extraction (paginated) and direct image viewing (`png` / `jpg` / `webp` / `gif`).
 - **Three Profiles & Style-Preserving Word Edits**: Read-only (8 tools) / Standard read-write (13 tools, recommended) / Full dev (14 tools), with multi-file text patches (full pre-check + automatic rollback on write failure) and style-preserving in-place `.docx` edits for body/table text (preserves styles, headers/footers, and images; excludes comments/track-changes/complex fields, with full original-file checkpoints for one-click restore).
 - **Snapshot & One-Click Rollback**: Every write is snapshotted first with coloured diffs, one-click restore, and instant client revocation.
@@ -61,11 +61,11 @@ Accounts and settings live in `~/.antigravity_tools` and survive upgrades. Signe
 
 ### Remote Bridge (3 Steps to Connect Web AI)
 
-1. **Bridge → ① Choose Folder**: pick a project or document directory and keep **Standard read-write** (recommended).
-2. **② Start & Copy Endpoint**: click **Start bridge service** (supports on-demand zero-config official `cloudflared` quick HTTPS tunnels, or Tailscale Funnel / custom HTTPS domains in Advanced settings), then click **Copy address** to get `https://<domain>/mcp`.
-3. **③ Generate Pairing Code**: click **Generate & copy pairing code**, add the MCP endpoint in Gemini / Claude on the web, and paste the code to approve.
+1. **Bridge → ① Choose Folder**: pick a project or document directory; keep **Standard read-write** (default). Switching to **Full development** opens a risk confirmation dialog for un-allowlisted terminal commands.
+2. **② Start & Copy Endpoint**: click **Start bridge service**. The UI shows one primary recommended path: **Cloudflare Quick Tunnel** for first-time zero-config setup (no signup; domain changes on restart/reconnect), switchable via a collapsed toggle to **Tailscale Funnel** for a stable domain (auto-opens browser approval on first use and continues automatically without refresh), or a custom HTTPS domain under Advanced settings. Copy the single `https://<domain>/mcp` endpoint once ready.
+3. **③ Authorize & Verify via Embedded Guide**: use the in-card Gemini / Claude switch to open the right settings page, click **Generate & copy pairing code**, and approve on the web; the desktop app detects this automatically and switches to **Connected**, then offers a copyable read-only verification prompt.
 
-👉 **[Full Bridge Guide (tunnel options, tool reference, self-test prompts & FAQ)](./docs/BRIDGE_GUIDE.md)**
+👉 **[Full Bridge Guide (tunnel cost comparison, tool reference, self-test prompts & FAQ)](./docs/BRIDGE_GUIDE.md)**
 
 ## Security & Privacy
 

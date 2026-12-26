@@ -779,15 +779,8 @@ pub fn run() {
                     match mgr.apply_saved_config(bridge_cfg.clone()).await {
                         Ok(_) => {
                             if bridge_cfg.auto_tunnel_funnel {
-                                match am_bridge::tunnel::enable_funnel(bridge_cfg.port).await {
-                                    Ok(res) => {
-                                        if res.ok {
-                                            mgr.mark_tailscale_funnel_active(
-                                                res.status.public_url.clone(),
-                                            );
-                                        }
-                                    }
-                                    Err(err) => eprintln!("[Bridge] Auto funnel failed: {err}"),
+                                if let Err(err) = mgr.enable_funnel(false).await {
+                                    eprintln!("[Bridge] Auto funnel failed: {err}");
                                 }
                             }
                         }
@@ -881,6 +874,7 @@ pub fn run() {
             bridge_cmds::bridge_stop_quick_tunnel,
             bridge_cmds::bridge_enable_funnel,
             bridge_cmds::bridge_disable_funnel,
+            bridge_cmds::bridge_cancel_funnel_activation,
             bridge_cmds::bridge_probe_public,
             bridge_cmds::bridge_list_audit_logs,
             bridge_cmds::bridge_list_checkpoints,

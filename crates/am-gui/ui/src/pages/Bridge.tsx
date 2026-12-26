@@ -49,6 +49,12 @@ interface BridgeProps {
 }
 
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
+const GEMINI_APP_URL = 'https://gemini.google.com';
+const CLAUDE_CONNECTORS_URL = 'https://claude.ai/settings/connectors';
+const BRIDGE_GUIDE_ZH_URL =
+  'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE_ZH.md';
+const BRIDGE_GUIDE_EN_URL =
+  'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE.md';
 
 const PROFILES: {
   id: BridgeSecurityProfile;
@@ -254,6 +260,10 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const [publicOverride, setPublicOverride] = useState('');
   const [redirectHosts, setRedirectHosts] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [powerConfirmOpen, setPowerConfirmOpen] = useState(false);
+  const [altTunnelExpanded, setAltTunnelExpanded] = useState(false);
+  const [altTunnelChoice, setAltTunnelChoice] = useState<'quick' | 'funnel' | null>(null);
+  const [clientGuide, setClientGuide] = useState<'gemini' | 'claude'>('gemini');
 
   const [tunnel, setTunnel] = useState<BridgeTunnelStatus | null>(null);
   const [quickTunnel, setQuickTunnel] = useState<BridgeQuickTunnelStatus | null>(null);
@@ -277,6 +287,8 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   } | null>(null);
 
   const noticeTimer = useRef<number | null>(null);
+  const prevFunnelStateRef = useRef<string | undefined>(undefined);
+  const grantsLenRef = useRef(0);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -304,7 +316,9 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
   const refreshGrants = useCallback(async () => {
     try {
-      setGrants(await api.bridgeListGrants());
+      const next = await api.bridgeListGrants();
+      grantsLenRef.current = next.length;
+      setGrants(next);
     } catch {
       /* 忽略：未启动或无权限 */
     }
@@ -333,7 +347,9 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         setTunnel(res);
         if (res.funnel_active) void api.bridgeGetStatus().then(setStatus);
       })
-      .catch(() => setTunnel(null));
+      .catch((e) => {
+        setError(String(e).replace(/^Error:\s*/, ''));
+      });
     void api
       .bridgeDetectQuickTunnel()
       .then((qt) => setQuickTunnel(qt))
@@ -485,26 +501,61 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
     run('tunnel', async () => {
       const res = await api.bridgeEnableFunnel();
       setTunnel(res.status);
-      setActivationUrl(res.ok ? null : (res.activation_url ?? null));
       if (res.ok) {
+        setActivationUrl(null);
+        prevFunnelStateRef.current = 'completed';
         flash(t('bridge_funnel_on'));
         setStatus(await api.bridgeGetStatus());
         void api
           .bridgeDetectQuickTunnel()
           .then((qt) => setQuickTunnel(qt))
           .catch(() => undefined);
+      } else if (res.pending_approval && res.activation_url) {
+        setActivationUrl(res.activation_url);
+        prevFunnelStateRef.current = 'awaiting_approval';
+        setStatus(await api.bridgeGetStatus());
+        void api.openExternalUrl(res.activation_url).catch(() => undefined);
+        flash(res.message || t('bridge_funnel_awaiting_title'));
       } else {
+        setActivationUrl(res.activation_url ?? null);
+        if (res.activation_url) prevFunnelStateRef.current = 'failed';
+        setStatus(await api.bridgeGetStatus());
         flash(res.message);
       }
+    });
+
+  const handleCancelFunnelWait = () =>
+    run('cancel-funnel', async () => {
+      const snap = await api.bridgeCancelFunnelActivation();
+      setActivationUrl(null);
+      prevFunnelStateRef.current = undefined;
+      setStatus(await api.bridgeGetStatus());
+      flash(snap.message || t('bridge_funnel_canceled'));
     });
 
   const handleTunnelDisable = () =>
     run('tunnel', async () => {
       await api.bridgeDisableFunnel();
       setActivationUrl(null);
+      prevFunnelStateRef.current = undefined;
       setTunnel(await api.bridgeDetectTunnel());
       setStatus(await api.bridgeGetStatus());
       flash(t('bridge_funnel_off'));
+    });
+
+  const handleRefresh = () =>
+    run('refresh', async () => {
+      await refreshAll();
+      await refreshGrants();
+      await refreshActivity();
+      const ts = await api.bridgeDetectTunnel();
+      setTunnel(ts);
+      const st = await api.bridgeGetStatus();
+      setStatus(st);
+      if (ts.funnel_active) setActivationUrl(null);
+      const qt = await api.bridgeDetectQuickTunnel().catch(() => null);
+      if (qt) setQuickTunnel(qt);
+      flash(t('bridge_refreshed'));
     });
 
   const handleProbe = () =>
@@ -605,21 +656,74 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         : provider === 'manual_override'
           ? t('bridge_provider_manual')
           : t('bridge_provider_none');
-  const effectiveActivationUrl = activationUrl ?? health?.activation_url ?? null;
+  const funnelActivation = status?.funnel_activation;
+  const funnelPending =
+    funnelActivation?.state === 'awaiting_approval' || funnelActivation?.state === 'starting';
+  const effectiveActivationUrl =
+    funnelActivation?.activation_url ?? activationUrl ?? health?.activation_url ?? null;
+  const tailscaleReady = Boolean(tunnel?.installed && tunnel.backend_state === 'Running');
+  const primaryTunnel: 'quick' | 'funnel' = funnelPending
+    ? 'funnel'
+    : (altTunnelChoice ?? (tailscaleReady ? 'funnel' : 'quick'));
+  const docsUrl = isZh ? BRIDGE_GUIDE_ZH_URL : BRIDGE_GUIDE_EN_URL;
+  const readonlyTestPrompt = isZh
+    ? '请只读检查我的工作区：先调用 workspace_info 列出目录与当前权限档位，再读取根目录下前几个文件并总结内容。不要修改或删除任何文件。'
+    : 'Please inspect my workspace read-only: call workspace_info for the directory overview and current permission profile, then read the top-level files and summarize them. Do not modify or delete anything.';
+
+  useEffect(() => {
+    if (funnelActivation?.state === 'completed' || funnelActivation?.state === 'idle') {
+      setActivationUrl(null);
+    }
+  }, [funnelActivation?.state]);
+
+  const pollIntervalMs =
+    funnelPending || (pairing !== null && grants.length === 0) ? 2000 : 5000;
 
   useEffect(() => {
     if (!running) return;
-    const id = window.setInterval(() => {
-      void api
-        .bridgeGetStatus()
-        .then((st) => {
-          setStatus(st);
-          if (st.quick_tunnel) setQuickTunnel(st.quick_tunnel);
-        })
-        .catch(() => undefined);
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [running]);
+    let disposed = false;
+    const tick = async () => {
+      try {
+        const st = await api.bridgeGetStatus();
+        if (disposed) return;
+        setStatus(st);
+        if (st.quick_tunnel) setQuickTunnel(st.quick_tunnel);
+
+        const fState = st.funnel_activation?.state;
+        const prevFState = prevFunnelStateRef.current;
+        prevFunnelStateRef.current = fState;
+        if (
+          (prevFState === 'awaiting_approval' || prevFState === 'starting') &&
+          fState === 'completed'
+        ) {
+          setActivationUrl(null);
+          flash(t('bridge_funnel_on'));
+          void api.bridgeDetectTunnel().then(setTunnel).catch(() => undefined);
+        } else if (prevFState === 'awaiting_approval' && fState === 'failed') {
+          setActivationUrl(null);
+          flash(st.funnel_activation?.message || t('bridge_funnel_failed'));
+        }
+
+        if (st.active_grants !== grantsLenRef.current) {
+          const wasZero = grantsLenRef.current === 0;
+          grantsLenRef.current = st.active_grants;
+          void refreshGrants();
+          void refreshActivity();
+          if (wasZero && st.active_grants > 0) {
+            setPairing(null);
+            flash(t('bridge_connected_auto'));
+          }
+        }
+      } catch {
+        /* 忽略瞬时轮询错误 */
+      }
+    };
+    const id = window.setInterval(() => void tick(), pollIntervalMs);
+    return () => {
+      disposed = true;
+      window.clearInterval(id);
+    };
+  }, [running, pollIntervalMs, refreshGrants, refreshActivity, flash, t]);
 
   const funnelActive = !!tunnel?.funnel_active;
   const tunnelReady = Boolean(
@@ -673,7 +777,17 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
             <h1 className="text-lg font-semibold text-slate-900 dark:text-zinc-100">
               {t('bridge_title')}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-zinc-500">{t('bridge_hero_subtitle')}</p>
+            <p className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-zinc-500">
+              <span>{t('bridge_hero_subtitle')}</span>
+              <button
+                type="button"
+                onClick={() => void api.openExternalUrl(docsUrl)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+              >
+                <ExternalLink className="h-3 w-3" />
+                {t('bridge_open_guide')}
+              </button>
+            </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -683,6 +797,28 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                 className={`h-1.5 w-1.5 rounded-full ${running ? 'animate-pulse bg-emerald-500' : 'bg-slate-400'}`}
               />
               {running ? t('bridge_running') : t('bridge_stopped_label')}
+            </Badge>
+          )}
+          {status && running && (
+            <Badge tone={tunnelReady && grants.length > 0 ? 'ok' : tunnelReady ? 'info' : 'warn'}>
+              {tunnelReady ? (
+                grants.length > 0 ? (
+                  <>
+                    <ShieldCheck className="h-3 w-3" />
+                    {t('bridge_step3_connected').replace('{{n}}', String(grants.length))}
+                  </>
+                ) : (
+                  <>
+                    <Globe2 className="h-3 w-3" />
+                    {t('bridge_stage_public_waiting')}
+                  </>
+                )
+              ) : (
+                <>
+                  <Globe2 className="h-3 w-3" />
+                  {t('bridge_stage_local_only')}
+                </>
+              )}
             </Badge>
           )}
           {running && (
@@ -714,26 +850,12 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
             {running ? t('bridge_btn_stop') : t('bridge_btn_start')}
           </button>
           <button
-            onClick={() => {
-              void refreshAll();
-              void refreshGrants();
-              void refreshActivity();
-              void api
-                .bridgeDetectTunnel()
-                .then((res) => {
-                  setTunnel(res);
-                  if (res.funnel_active) void api.bridgeGetStatus().then(setStatus);
-                })
-                .catch(() => undefined);
-              void api
-                .bridgeDetectQuickTunnel()
-                .then((qt) => setQuickTunnel(qt))
-                .catch(() => undefined);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.05]"
+            onClick={() => void handleRefresh()}
+            disabled={busy === 'refresh'}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.05]"
             title={t('bridge_refresh')}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
@@ -826,7 +948,13 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
               return (
                 <button
                   key={p.id}
-                  onClick={() => void handleProfile(p.id)}
+                  onClick={() => {
+                    if (p.id === 'power' && profileId !== 'power') {
+                      setPowerConfirmOpen(true);
+                    } else {
+                      void handleProfile(p.id);
+                    }
+                  }}
                   disabled={busy === 'profile'}
                   className={`relative text-left rounded-xl border px-3.5 py-3 transition-colors disabled:opacity-60 ${
                     active
@@ -901,24 +1029,88 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         ) : (
           <div className="space-y-3">
             {!tunnelReady && (
-              <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5">
+              <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3 py-3">
                 <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   {t('bridge_step2_need_funnel')}
                 </p>
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  <div className="space-y-2 rounded-xl border border-blue-500/25 bg-blue-500/[0.04] p-3">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
+
+                {funnelPending && !effectiveActivationUrl ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-blue-500/25 bg-white/70 p-3 text-xs font-medium text-blue-700 dark:border-blue-400/25 dark:bg-white/[0.03] dark:text-blue-300">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {funnelActivation?.message || t('bridge_funnel_awaiting_title')}
+                  </div>
+                ) : funnelPending && effectiveActivationUrl ? (
+                  <div className="space-y-2.5 rounded-xl border border-blue-500/30 bg-white/80 p-3 dark:border-blue-400/30 dark:bg-white/[0.04]">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 dark:text-blue-300">
+                      <span className="relative flex h-2.5 w-2.5">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-60" />
+                        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-blue-600" />
+                      </span>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {t('bridge_funnel_awaiting_title')}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
+                      {funnelActivation?.message || t('bridge_funnel_awaiting_desc')}
+                    </p>
+                    <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                      {t('bridge_funnel_awaiting_desc')}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void api.openExternalUrl(effectiveActivationUrl)}
+                        className={primaryBtn}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {t('bridge_funnel_reopen')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copy(effectiveActivationUrl, 'activation')}
+                        className={ghostBtn}
+                      >
+                        {copied === 'activation' ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copied === 'activation'
+                          ? t('bridge_copied')
+                          : t('bridge_copy_activation_link')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelFunnelWait()}
+                        disabled={busy === 'cancel-funnel'}
+                        className={ghostBtn}
+                      >
+                        {busy === 'cancel-funnel' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <X className="h-3.5 w-3.5" />
+                        )}
+                        {t('bridge_funnel_cancel_wait')}
+                      </button>
+                    </div>
+                  </div>
+                ) : primaryTunnel === 'quick' ? (
+                  <div className="space-y-2.5 rounded-xl border border-blue-500/25 bg-white/70 p-3 dark:border-blue-400/20 dark:bg-white/[0.03]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
                       <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       {t('bridge_quick_tunnel_title')}
+                      <span className="rounded-full bg-blue-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                        {t('bridge_recommended')}
+                      </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
                       {t('bridge_quick_tunnel_desc')}
                     </p>
                     <button
+                      type="button"
                       onClick={() => void handleQuickTunnelStart()}
                       disabled={busy === 'quick-tunnel' || quick?.downloading}
-                      className={`w-full ${primaryBtn}`}
+                      className={`w-full sm:w-auto ${primaryBtn}`}
                     >
                       {busy === 'quick-tunnel' || quick?.downloading ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -933,55 +1125,140 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                       {t('bridge_quick_tunnel_ephemeral_note')}
                     </p>
                   </div>
-                  <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white/60 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                ) : (
+                  <div className="space-y-2.5 rounded-xl border border-blue-500/25 bg-white/70 p-3 dark:border-blue-400/20 dark:bg-white/[0.03]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-zinc-100">
                       <Globe2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                       {t('bridge_funnel_option_title')}
+                      <span className="rounded-full bg-blue-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                        {t('bridge_recommended')}
+                      </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
                       {t('bridge_funnel_option_desc')}
                     </p>
-                    {!tunnel || tunnel.installed ? (
-                      <button
-                        onClick={() => void handleTunnelEnable()}
-                        disabled={busy === 'tunnel'}
-                        className={`w-full ${ghostBtn}`}
-                      >
-                        {busy === 'tunnel' ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Radio className="h-3.5 w-3.5" />
+                    {tunnel?.installed ? (
+                      <>
+                        {tunnel.backend_state === 'NeedsLogin' && (
+                          <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+                            {t('bridge_tailscale_needs_login')}
+                          </p>
                         )}
-                        {t('bridge_step2_funnel_cta')}
-                      </button>
+                        {tunnel.backend_state === 'Stopped' && (
+                          <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+                            {t('bridge_tailscale_stopped')}
+                          </p>
+                        )}
+                        {tunnel.error && tunnel.backend_state !== 'Running' && (
+                          <p className="break-words text-[10px] leading-relaxed text-slate-400 dark:text-zinc-500">
+                            {tunnel.error}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleTunnelEnable()}
+                          disabled={busy === 'tunnel'}
+                          className={`w-full sm:w-auto ${primaryBtn}`}
+                        >
+                          {busy === 'tunnel' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Radio className="h-3.5 w-3.5" />
+                          )}
+                          {t('bridge_step2_funnel_cta')}
+                        </button>
+                        <p className="text-[10px] leading-relaxed text-slate-400 dark:text-zinc-500">
+                          {t('bridge_funnel_browser_note')}
+                        </p>
+                      </>
                     ) : (
                       <div className="space-y-2">
                         <p className="text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-400/80">
                           {t('bridge_step2_no_tailscale')}
                         </p>
                         <button
+                          type="button"
                           onClick={() => void api.openExternalUrl(TAILSCALE_DOWNLOAD_URL)}
-                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700 sm:w-auto"
                         >
                           <Download className="h-3.5 w-3.5" />
                           {t('bridge_step2_install_tailscale')}
                           <ExternalLink className="h-3 w-3 opacity-70" />
                         </button>
+                        <p className="text-[10px] leading-relaxed text-slate-400 dark:text-zinc-500">
+                          {t('bridge_funnel_browser_note')}
+                        </p>
                       </div>
                     )}
                   </div>
-                </div>
+                )}
+
+                {!funnelPending && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setAltTunnelExpanded((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      {primaryTunnel === 'quick'
+                        ? t('bridge_alt_to_funnel')
+                        : t('bridge_alt_to_quick')}
+                      {altTunnelExpanded ? (
+                        <ChevronUp className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
+                    </button>
+                    {altTunnelExpanded && (
+                      <div className="mt-2 space-y-2 rounded-xl border border-slate-200/80 bg-white/70 p-3 text-[11px] dark:border-white/[0.08] dark:bg-white/[0.02]">
+                        <div className="space-y-1 leading-relaxed text-slate-600 dark:text-zinc-300">
+                          <p>• {t('bridge_tunnel_compare_quick')}</p>
+                          <p>• {t('bridge_tunnel_compare_funnel')}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAltTunnelChoice(primaryTunnel === 'quick' ? 'funnel' : 'quick');
+                            setAltTunnelExpanded(false);
+                          }}
+                          className={ghostBtn}
+                        >
+                          {primaryTunnel === 'quick'
+                            ? t('bridge_switch_to_funnel')
+                            : t('bridge_switch_to_quick')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
-            {effectiveActivationUrl && (
-              <button
-                onClick={() => void api.openExternalUrl(effectiveActivationUrl)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-2 text-xs text-amber-700 hover:bg-amber-500/[0.12] dark:text-amber-400"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                {t('bridge_activation_open')}
-              </button>
+            {!funnelPending && effectiveActivationUrl && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void api.openExternalUrl(effectiveActivationUrl)}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-2 text-xs text-amber-700 hover:bg-amber-500/[0.12] dark:text-amber-400"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {t('bridge_activation_open')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copy(effectiveActivationUrl, 'activation')}
+                  className={ghostBtn}
+                >
+                  {copied === 'activation' ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copied === 'activation'
+                    ? t('bridge_copied')
+                    : t('bridge_copy_activation_link')}
+                </button>
+              </div>
             )}
 
             {tunnelReady ? (
@@ -1028,6 +1305,17 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge tone="info">{providerLabel}</Badge>
+                  {grants.length > 0 ? (
+                    <Badge tone="ok">
+                      <ShieldCheck className="h-3 w-3" />
+                      {t('bridge_step3_connected').replace('{{n}}', String(grants.length))}
+                    </Badge>
+                  ) : (
+                    <Badge tone="warn">
+                      <Globe2 className="h-3 w-3" />
+                      {t('bridge_stage_public_waiting')}
+                    </Badge>
+                  )}
                   {health && (
                     <Badge tone={healthTone}>
                       {(healthState === 'reconnecting' || healthState === 'warming') && (
@@ -1042,10 +1330,17 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                     </span>
                   )}
                 </div>
-                <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-500">
-                  <Sparkles className="h-3 w-3 shrink-0" />
-                  {t('bridge_step2_copy_label')}
-                </p>
+                {grants.length === 0 ? (
+                  <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+                    <Sparkles className="mt-0.5 h-3 w-3 shrink-0" />
+                    {t('bridge_stage_public_waiting_hint')}
+                  </p>
+                ) : (
+                  <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-500">
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    {t('bridge_step2_copy_label')}
+                  </p>
+                )}
                 {probe && <p className="text-[11px] text-slate-500 dark:text-zinc-500">{probe}</p>}
               </div>
             ) : (
@@ -1092,6 +1387,93 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           </p>
         ) : (
           <div className="space-y-3">
+            <div className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                  {t('bridge_guide_title')}
+                </span>
+                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5 dark:bg-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => setClientGuide('gemini')}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      clientGuide === 'gemini'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-white/[0.14] dark:text-zinc-100'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    {t('bridge_guide_gemini')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClientGuide('claude')}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      clientGuide === 'claude'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-white/[0.14] dark:text-zinc-100'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    {t('bridge_guide_claude')}
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
+                {clientGuide === 'gemini'
+                  ? t('bridge_guide_gemini_path')
+                  : t('bridge_guide_claude_path')}
+              </p>
+              <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                <li>
+                  {clientGuide === 'gemini'
+                    ? t('bridge_guide_gemini_step1')
+                    : t('bridge_guide_claude_step1')}
+                </li>
+                <li>{t('bridge_guide_step2')}</li>
+                <li>{t('bridge_guide_step3')}</li>
+              </ol>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void api.openExternalUrl(
+                      clientGuide === 'gemini' ? GEMINI_APP_URL : CLAUDE_CONNECTORS_URL
+                    )
+                  }
+                  className={ghostBtn}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {clientGuide === 'gemini'
+                    ? t('bridge_guide_open_gemini')
+                    : t('bridge_guide_open_claude')}
+                </button>
+              </div>
+              {tunnelReady && mcpEndpoint && (
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-white/[0.08] dark:bg-white/[0.04]">
+                  <span className="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-slate-700 dark:text-zinc-300">
+                    {mcpEndpoint}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copy(mcpEndpoint, 'guide-endpoint')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                  >
+                    {copied === 'guide-endpoint' ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    {copied === 'guide-endpoint' ? t('bridge_copied') : t('bridge_copy_url')}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!tunnelReady && (
+              <p className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+                {t('bridge_step3_need_public')}
+              </p>
+            )}
+
             {s3Done && (
               <p className="text-[11px] text-slate-500 dark:text-zinc-500">{t('bridge_step3_authorized_hint')}</p>
             )}
@@ -1139,6 +1521,29 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
             <p className="text-[11px] leading-relaxed text-slate-400 dark:text-zinc-600">
               {t('bridge_pairing_hint')}
             </p>
+            {s3Done && (
+              <div className="space-y-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.05] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                    {t('bridge_verify_title')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copy(readonlyTestPrompt, 'verify')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-600/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                  >
+                    {copied === 'verify' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copied === 'verify' ? t('bridge_copied') : t('bridge_copy_verify_prompt')}
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap rounded-lg bg-white/80 p-2.5 font-mono text-[11px] leading-relaxed text-slate-700 dark:bg-black/30 dark:text-zinc-200">
+                  {readonlyTestPrompt}
+                </pre>
+                <p className="text-[11px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                  {t('bridge_verify_hint')}
+                </p>
+              </div>
+            )}
           </div>
         )}
       </StepCard>
@@ -1491,6 +1896,57 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           </div>
         )}
       </section>
+
+      {/* ---------- 全能开发风险确认弹窗 ---------- */}
+      {powerConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setPowerConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-rose-500/30 bg-white p-4 shadow-2xl dark:border-rose-400/30 dark:bg-[#141419]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-sm font-semibold text-rose-600 dark:text-rose-400">
+              <ShieldAlert className="h-4 w-4" />
+              {t('bridge_power_confirm_title')}
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-zinc-300">
+              {t('bridge_power_confirm_intro')}
+            </p>
+            <ul className="mt-2 space-y-1.5 rounded-xl border border-rose-500/20 bg-rose-500/[0.05] px-3 py-2 text-[11px] leading-relaxed text-slate-700 dark:text-zinc-200">
+              <li>• {t('bridge_power_confirm_bullet_1')}</li>
+              <li>• {t('bridge_power_confirm_bullet_2')}</li>
+              <li>• {t('bridge_power_confirm_bullet_3')}</li>
+            </ul>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPowerConfirmOpen(false)}
+                className={ghostBtn}
+              >
+                {t('bridge_power_confirm_cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPowerConfirmOpen(false);
+                  void handleProfile('power');
+                }}
+                disabled={busy === 'profile'}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy === 'profile' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                )}
+                {t('bridge_power_confirm_ok')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ---------- 还原冲突确认 ---------- */}
       {restoreConflict && (

@@ -1,6 +1,6 @@
 # Remote Bridge Guide — let Gemini / Claude on the web reach your PC
 
-> Applies to Antigravity Manager **v1.1.0** and later
+> Applies to Antigravity Manager **current desktop releases** (includes in-app step guidance, automatic Funnel approval waiting, and the Full development risk confirmation)
 > UI location: the 4th tab in the top navigation, **"Bridge"**
 
 ---
@@ -28,73 +28,91 @@ Safe-by-default design:
 
 ## 2. Prerequisite: how the web app reaches you
 
-Gemini / Claude run on the public internet, so a **local service must be published over HTTPS**. Pick one:
+Gemini / Claude run on the public internet, so a **local service must be published over HTTPS**. Compare the trade-offs below first; the desktop app shows one primary recommended path by default and lets you switch behind a collapsed toggle:
 
-### Option A (recommended, free): Tailscale Funnel
+| Option | Best for | Signup / install cost | Stable domain? | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Option A: Cloudflare Quick Tunnel (recommended for first-time setup)** | First-time trial & quick onboarding | No signup, no manual install (app downloads official `cloudflared` on demand) | ❌ Changes on app restart or auto-reconnect | One click; update the URL on the web app if the domain changes |
+| **Option B: Tailscale Funnel (recommended for a stable domain)** | Long-term use with a fixed endpoint | Install & sign in to Tailscale; plus one browser approval on first Funnel enable | ✅ Stable | Continues automatically after browser approval and gives `https://<machine>.<tailnet>.ts.net/mcp` |
+| **Option C: Custom domain / reverse proxy** | Existing Cloudflare Tunnel, Nginx, Caddy or FRP | Existing setup | ✅ Stable | Put the HTTPS hostname in **Advanced settings → Public base URL override** |
+| **Option D: Local debugging only** | Local clients (Cursor, Claude Code, …) | None | — | Use `http://127.0.0.1:8787/mcp`, no tunnel needed |
 
-1. Download and install Tailscale from <https://tailscale.com/download>.
-2. Sign in (a Google account works) and leave it running in the tray.
-3. The first time you enable Funnel, Tailscale opens a one-time activation link in your browser — click **Enable Funnel**. The Bridge page also offers an "Open Funnel activation link" button.
-4. You end up with a stable domain such as `https://<machine>.<tailnet>.ts.net`.
+### Option A (first-time / zero-config recommended): Cloudflare Quick Tunnel
+
+1. After starting the bridge service, click **Start zero-config Quick Tunnel** in step 2.
+2. The app downloads official `cloudflared` on demand and immediately issues a temporary HTTPS URL — no account signup needed.
+3. Note: the temporary domain changes on every app restart or auto-reconnect; update the URL in Gemini / Claude on the web when that happens.
+
+### Option B (long-term / stable domain recommended): Tailscale Funnel
+
+1. Download, install and sign in to Tailscale from <https://tailscale.com/download> (keep it running in the tray).
+2. Click **Enable public tunnel (Tailscale Funnel)** in step 2.
+3. On first use, the app opens the one-time browser authorization page automatically and shows **"Waiting for your approval in the browser"**. Click **Enable Funnel** in the browser — no refresh or retry needed; the app detects approval automatically and finishes setup.
+4. You end up with a stable endpoint such as `https://<machine>.<tailnet>.ts.net/mcp`.
+5. You can click **Cancel waiting** at any time; the app cleans up the background `tailscale.exe` process automatically.
 
 > The free Tailscale plan is enough: Funnel allows one public port, which is exactly what the bridge needs.
 
-### Option B: your own domain / reverse proxy
+### Option C: your own domain / reverse proxy
 
 If you already run Cloudflare Tunnel, Nginx, Caddy or FRP, reverse-proxy an HTTPS hostname to `http://127.0.0.1:8787`, then put that hostname into **Advanced settings → Public base URL override** (e.g. `https://mcp.example.com`).
 
-### Option C: local debugging only
+### Option D: local debugging only
 
 For a client on the same machine (Cursor, Claude Code, …) use `http://127.0.0.1:8787/mcp`; no tunnel needed.
 
 ---
 
-## 3. Three steps in the desktop app
+## 3. Desktop setup steps (follow the in-app guidance)
 
-Open Antigravity Manager → 4th tab **"Bridge"**.
+Open Antigravity Manager → 4th tab **"Bridge"**. Follow the highlighted step cards on the page; guidance is embedded in the current step so you do not need to leave the app.
 
-### Step 1 — choose the folder AI may access
+### Step 1 — choose the folder AI may access (and permission profile)
 
 1. Click **Choose folder** and pick a project or document folder.
    - Prefer a dedicated working folder — not a whole drive and not your home directory.
-2. Pick a permission profile:
+2. **Standard read-write** is selected by default. Permission profiles:
 
 | Profile | Who it is for | Capability |
 | :--- | :--- | :--- |
 | **Read-only audit** (8 tools) | Let AI read and explain a codebase | View files, read Word/PDF, view images only |
-| **Standard read-write** (13 tools, recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
-| **Full development** (14 tools) | AI needs to build or run tests | Adds terminal commands (working directory confined to the workspace, **no command allowlist** — see the note below) |
+| **Standard read-write** (13 tools, default recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
+| **Full development** (14 tools) | AI needs to build or run tests | Adds `shell_exec` terminal commands (working directory confined to the workspace, **no command allowlist**) |
 
-> When unsure, use **Standard** — it covers ~95% of real work.
+> Switching to **Full development** opens a risk confirmation dialog explaining that terminal commands have **no command allowlist**, run as your current OS user, and can in principle reach files outside the workspace or access the network. Confirm explicitly to enable. Keep Standard read-write for daily work.
 
-### Step 2 — start the service and get the endpoint
+### Step 2 — start the service and get the public endpoint
 
 1. Click **Start bridge service**.
-2. If it asks for a public tunnel:
-   - Tailscale installed → **Enable public tunnel (Tailscale Funnel)**;
-   - Not installed → **Download Tailscale**, then come back and try again.
-3. When ready, a green address box appears. Click **Copy address** to get something like:
+2. When no public tunnel is active yet, the UI shows **one primary recommended path** to avoid overload:
+   - Tailscale not installed or not running → recommends **Cloudflare Quick Tunnel** (one click, no signup; domain changes on restart/reconnect);
+   - Tailscale installed and running → recommends **Tailscale Funnel (stable domain)** (one click; on first use it opens the browser approval page and shows **"Waiting for your approval in the browser"**, then continues automatically without refresh/retry; **Cancel waiting** cleans up the background process);
+   - To use the other tunnel, expand the subtle toggle link below the card to see a two-line trade-off comparison and switch.
+3. When ready, a single clear green box appears. Click **Copy address** to get something like:
    ```
    https://<your-domain>.ts.net/mcp
    ```
-4. Optional: **Test speed** confirms public reachability and shows latency.
+4. If the public endpoint is reachable but no web client has authorized yet, the UI shows **"Public tunnel ready — waiting for web client"** — `/health` reachability alone does **not** mean a web client is connected. It switches to **Connected** automatically after step 3.
+5. Optional: **Test speed** confirms public reachability and shows latency; the refresh icon in the header re-syncs Tailscale / Funnel state.
 
-### Step 3 — generate a one-time pairing code
+### Step 3 — authorize Gemini / Claude using the embedded guide
 
-1. Click **Generate & copy pairing code** (it lands in your clipboard).
-2. An 8-character code such as `7K3M-9QXA` appears with a 120-second countdown bar.
-3. Authorize the web client immediately; regenerate if it expires.
+1. Switch between **Gemini web** and **Claude web** directly inside step 3 to see the exact settings path, an external open button, 3 concise steps, and a compact MCP endpoint copy row.
+2. Click **Generate & copy pairing code** (8-character code valid for 120 seconds, single use; copied automatically).
+3. In the web app, add the copied HTTPS endpoint, paste the pairing code on the authorization page, and approve.
+4. The desktop app polls every 2 seconds and switches to **Connected** automatically — no manual refresh needed.
+5. Once connected, a **Verify connection (read-only example)** card appears. Click **Copy test prompt**, send it to the connected web AI, and check the Activity log below for a green tool call.
 
 ---
 
-## 4. Authorize the web client
+## 4. Authorize the web client (embedded in step 3)
 
 ### Gemini web
 
 1. Open <https://gemini.google.com> → **Settings → Connected apps / Custom MCP** (search for "MCP").
 2. Add an MCP server, give it a name, and paste the HTTPS address from step 2.
 3. An authorization page opens — paste the pairing code and click **Approve**.
-4. Back in the desktop app, "Authorized clients" shows the new entry.
+4. No manual refresh needed: the desktop app switches to Connected and lists the grant under "Authorized clients" automatically.
 
 ### Claude web
 
@@ -236,9 +254,15 @@ Create _pause_test.txt with one line of text, then list the workspace root.
 **Q: "Port in use" when starting?**
 Something else holds 8787. Close the old bridge tool or change the port in Advanced settings (e.g. `8790`).
 
+**Q: The UI says "Public tunnel ready — waiting for web client" — why is the web app not connected yet?**
+That means `/health` is reachable from the internet, but no web client has completed OAuth authorization yet. Generate a pairing code in step 3, paste the endpoint in Gemini / Claude on the web, and approve; the desktop app switches to Connected automatically.
+
+**Q: Funnel stays at "Waiting for your approval in the browser"?**
+First-time Funnel activation requires Tailscale authorization in the browser. The app opens the approval page automatically; click **Enable Funnel** there (or click **Reopen approval page**). It continues automatically once approved; if it times out or you click **Cancel waiting**, the background `tailscale.exe` process is cleaned up.
+
 **Q: The web client cannot reach the address.**
 1. Use **Test speed** to check public reachability;
-2. Confirm Tailscale is signed in and Funnel is Enabled;
+2. Check whether you are on Cloudflare Quick Tunnel (the domain changes on restart/auto-reconnect — copy the new URL) or Tailscale Funnel (Tailscale must be signed in and Funnel enabled);
 3. Confirm the URL ends with `/mcp`.
 
 **Q: The auth page keeps rejecting the pairing code.**

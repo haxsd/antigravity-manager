@@ -16,8 +16,9 @@ use crate::security::SecurityProfile;
 use crate::store::{AuditEntry, BridgeStore, OAuthGrant, PairingCodeRecord};
 use crate::tools::{self, ToolContext};
 use crate::tunnel::{
-    PublicProbeResult, QuickTunnelHandle, QuickTunnelStatus, StartQuickTunnelResult,
-    TunnelHealthSnapshot, TunnelProvider,
+    EnableFunnelResult, FunnelActivationSnapshot, FunnelBeginOutcome, PublicProbeResult,
+    QuickTunnelHandle, QuickTunnelStatus, StartQuickTunnelResult, TunnelHealthSnapshot,
+    TunnelProvider,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -77,6 +78,9 @@ pub struct BridgeStatus {
     pub tunnel_health: TunnelHealthSnapshot,
     /// 零配置 cloudflared 临时隧道状态
     pub quick_tunnel: QuickTunnelStatus,
+    /// 受管 Tailscale Funnel 浏览器审批状态
+    #[serde(default)]
+    pub funnel_activation: FunnelActivationSnapshot,
 }
 
 pub const HEALTH_PROBE_INTERVAL_SECS: u64 = 45;
@@ -272,6 +276,14 @@ impl ServerHandle {
     }
 }
 
+struct PendingFunnelSession {
+    session_id: u64,
+    port: u16,
+    activation_url: String,
+    cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    join: JoinHandle<()>,
+}
+
 struct BridgeInner {
     base_dir: PathBuf,
     store: Arc<BridgeStore>,
@@ -293,6 +305,9 @@ struct BridgeInner {
     tunnel_health: RwLock<TunnelHealthSnapshot>,
     health_watch_handle: Mutex<Option<JoinHandle<()>>>,
     tunnel_op_lock: Arc<tokio::sync::Mutex<()>>,
+    pending_funnel: Mutex<Option<PendingFunnelSession>>,
+    funnel_activation: RwLock<FunnelActivationSnapshot>,
+    funnel_session_seq: AtomicU64,
 }
 
 /// 桥接服务管理器（Tauri State 使用）。
@@ -333,6 +348,9 @@ impl BridgeManager {
                 tunnel_health: RwLock::new(TunnelHealthSnapshot::default()),
                 health_watch_handle: Mutex::new(None),
                 tunnel_op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                pending_funnel: Mutex::new(None),
+                funnel_activation: RwLock::new(FunnelActivationSnapshot::default()),
+                funnel_session_seq: AtomicU64::new(0),
             }),
         })
     }
@@ -529,6 +547,33 @@ impl BridgeManager {
         }
     }
 
+    fn mark_funnel_activation_completed(&self, message: &str) {
+        let mut act = self
+            .inner
+            .funnel_activation
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *act = FunnelActivationSnapshot {
+            state: "completed".to_string(),
+            activation_url: None,
+            message: Some(message.to_string()),
+            started_at: act.started_at,
+            expires_at: None,
+        };
+    }
+
+    fn mark_funnel_activation_failed(&self, message: &str) {
+        let mut act = self
+            .inner
+            .funnel_activation
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        act.state = "failed".to_string();
+        act.activation_url = None;
+        act.message = Some(message.to_string());
+        act.expires_at = None;
+    }
+
     pub fn mark_tailscale_funnel_active(&self, url: Option<String>) {
         if self.quick_tunnel_is_alive() {
             return;
@@ -545,18 +590,44 @@ impl BridgeManager {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = provider;
         if let Some(url) = url {
-            let mut snap = self
+            {
+                let mut snap = self
+                    .inner
+                    .tunnel_health
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                *snap = TunnelHealthSnapshot {
+                    state: "warming".to_string(),
+                    provider: TunnelProvider::TailscaleFunnel.as_str().to_string(),
+                    public_url: Some(url),
+                    grace_until: Some(chrono::Utc::now().timestamp() + FUNNEL_STARTUP_GRACE_SECS),
+                    ..Default::default()
+                };
+            }
+            let pending = {
+                let mut guard = self
+                    .inner
+                    .pending_funnel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.take()
+            };
+            if let Some(mut session) = pending {
+                if let Some(tx) = session.cancel_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+            let mut act = self
                 .inner
-                .tunnel_health
+                .funnel_activation
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            *snap = TunnelHealthSnapshot {
-                state: "warming".to_string(),
-                provider: TunnelProvider::TailscaleFunnel.as_str().to_string(),
-                public_url: Some(url),
-                grace_until: Some(chrono::Utc::now().timestamp() + FUNNEL_STARTUP_GRACE_SECS),
-                ..Default::default()
-            };
+            if act.state == "awaiting_approval" || act.state == "starting" {
+                act.state = "completed".to_string();
+                act.activation_url = None;
+                act.message = Some("Funnel 已启用".to_string());
+                act.expires_at = None;
+            }
         }
     }
 
@@ -575,6 +646,507 @@ impl BridgeManager {
             .tunnel_health
             .write()
             .unwrap_or_else(|e| e.into_inner()) = TunnelHealthSnapshot::default();
+        let pending_finished = {
+            let guard = self
+                .inner
+                .pending_funnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|s| s.join.is_finished()).unwrap_or(true)
+        };
+        if pending_finished {
+            *self
+                .inner
+                .funnel_activation
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = FunnelActivationSnapshot::default();
+        }
+    }
+
+    async fn cancel_pending_funnel_unlocked(&self, reset_state: bool) {
+        let session = {
+            let mut guard = self
+                .inner
+                .pending_funnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut session) = session {
+            if let Some(tx) = session.cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            let mut join = session.join;
+            if tokio::time::timeout(Duration::from_secs(2), &mut join)
+                .await
+                .is_err()
+            {
+                join.abort();
+            }
+        }
+        if reset_state {
+            *self
+                .inner
+                .funnel_activation
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = FunnelActivationSnapshot::default();
+            let mut snap = self
+                .inner
+                .tunnel_health
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            snap.activation_url = None;
+            if snap.last_error.as_deref() == Some("等待浏览器批准 Tailscale Funnel") {
+                snap.last_error = None;
+            }
+        }
+    }
+
+    fn abort_pending_funnel_blocking(&self) {
+        let session = {
+            let mut guard = self
+                .inner
+                .pending_funnel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(mut session) = session {
+            if let Some(tx) = session.cancel_tx.take() {
+                let _ = tx.send(());
+            }
+            session.join.abort();
+        }
+        *self
+            .inner
+            .funnel_activation
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = FunnelActivationSnapshot::default();
+    }
+
+    pub async fn cancel_funnel_activation(&self) -> FunnelActivationSnapshot {
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        self.cancel_pending_funnel_unlocked(true).await;
+        self.inner
+            .funnel_activation
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub async fn disable_funnel(&self) -> Result<String, String> {
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        self.cancel_pending_funnel_unlocked(true).await;
+        let res = crate::tunnel::disable_funnel().await;
+        self.clear_tailscale_funnel();
+        res
+    }
+
+    pub async fn enable_funnel(
+        &self,
+        wait_for_approval: bool,
+    ) -> Result<EnableFunnelResult, String> {
+        let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        self.enable_funnel_unlocked(wait_for_approval).await
+    }
+
+    /// 持锁版本：调用方必须已持有 `tunnel_op_lock`。
+    async fn enable_funnel_unlocked(
+        &self,
+        wait_for_approval: bool,
+    ) -> Result<EnableFunnelResult, String> {
+        let port = self.status().port;
+        if wait_for_approval {
+            let existing = {
+                let guard = self
+                    .inner
+                    .pending_funnel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().and_then(|s| {
+                    if s.port == port && !s.join.is_finished() {
+                        Some(s.activation_url.clone())
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(activation_url) = existing {
+                return Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: true,
+                    activation_url: Some(activation_url),
+                    message: "正在等待浏览器批准 Tailscale Funnel，批准后将自动完成启用"
+                        .to_string(),
+                    status: crate::tunnel::detect_tailscale(port)
+                        .await
+                        .unwrap_or_default(),
+                });
+            }
+        }
+
+        let pre = crate::tunnel::detect_tailscale(port)
+            .await
+            .unwrap_or_default();
+        if !pre.installed {
+            let msg = "未安装 Tailscale，请先安装并登录".to_string();
+            self.mark_funnel_activation_failed(&msg);
+            return Ok(EnableFunnelResult {
+                ok: false,
+                pending_approval: false,
+                activation_url: None,
+                message: msg,
+                status: pre,
+            });
+        }
+        if pre.funnel_active {
+            self.cancel_pending_funnel_unlocked(true).await;
+            self.stop_quick_tunnel_unlocked().await;
+            self.mark_tailscale_funnel_active(pre.public_url.clone());
+            self.mark_funnel_activation_completed("Funnel 已启用");
+            return Ok(EnableFunnelResult {
+                ok: true,
+                pending_approval: false,
+                activation_url: None,
+                message: "Funnel 已启用".to_string(),
+                status: pre,
+            });
+        }
+        if pre.backend_state.eq_ignore_ascii_case("NeedsLogin") {
+            let msg = "Tailscale 尚未登录，请先在系统托盘打开 Tailscale 完成登录".to_string();
+            self.mark_funnel_activation_failed(&msg);
+            return Ok(EnableFunnelResult {
+                ok: false,
+                pending_approval: false,
+                activation_url: None,
+                message: msg,
+                status: pre,
+            });
+        }
+        if pre.backend_state.eq_ignore_ascii_case("Stopped") {
+            let msg = "Tailscale 当前未连接，请先在系统托盘启用 Tailscale".to_string();
+            self.mark_funnel_activation_failed(&msg);
+            return Ok(EnableFunnelResult {
+                ok: false,
+                pending_approval: false,
+                activation_url: None,
+                message: msg,
+                status: pre,
+            });
+        }
+
+        self.cancel_pending_funnel_unlocked(true).await;
+        self.stop_quick_tunnel_unlocked().await;
+        {
+            let mut act = self
+                .inner
+                .funnel_activation
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *act = FunnelActivationSnapshot {
+                state: "starting".to_string(),
+                activation_url: None,
+                message: Some("正在启动 Tailscale Funnel...".to_string()),
+                started_at: Some(chrono::Utc::now().timestamp()),
+                expires_at: None,
+            };
+        }
+
+        match crate::tunnel::begin_funnel_enable(port, Duration::from_secs(12)).await {
+            Ok(FunnelBeginOutcome::Completed { output }) => {
+                if let Some(url) = crate::tunnel::extract_complete_activation_url(&output, true) {
+                    let msg = "请在浏览器完成授权后重新点击开启".to_string();
+                    {
+                        let mut act = self
+                            .inner
+                            .funnel_activation
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        *act = FunnelActivationSnapshot {
+                            state: "failed".to_string(),
+                            activation_url: Some(url.clone()),
+                            message: Some(msg.clone()),
+                            started_at: Some(chrono::Utc::now().timestamp()),
+                            expires_at: None,
+                        };
+                    }
+                    return Ok(EnableFunnelResult {
+                        ok: false,
+                        pending_approval: false,
+                        activation_url: Some(url),
+                        message: msg,
+                        status: crate::tunnel::detect_tailscale(port)
+                            .await
+                            .unwrap_or_default(),
+                    });
+                }
+                let status = crate::tunnel::detect_tailscale(port)
+                    .await
+                    .unwrap_or_default();
+                if status.funnel_active {
+                    self.mark_tailscale_funnel_active(status.public_url.clone());
+                    self.mark_funnel_activation_completed("Funnel 已启用");
+                    return Ok(EnableFunnelResult {
+                        ok: true,
+                        pending_approval: false,
+                        activation_url: None,
+                        message: "Funnel 已启用".to_string(),
+                        status,
+                    });
+                }
+                let msg = output
+                    .lines()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("Funnel 启用失败")
+                    .to_string();
+                self.mark_funnel_activation_failed(&msg);
+                Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: false,
+                    activation_url: None,
+                    message: msg,
+                    status,
+                })
+            }
+            Ok(FunnelBeginOutcome::AwaitingApproval {
+                activation_url,
+                mut child,
+                mut drain_tasks,
+            }) => {
+                if !wait_for_approval {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    for task in drain_tasks {
+                        task.abort();
+                    }
+                    let msg = "需要在浏览器中批准 Tailscale Funnel".to_string();
+                    {
+                        let mut act = self
+                            .inner
+                            .funnel_activation
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        *act = FunnelActivationSnapshot {
+                            state: "failed".to_string(),
+                            activation_url: Some(activation_url.clone()),
+                            message: Some(msg.clone()),
+                            started_at: Some(chrono::Utc::now().timestamp()),
+                            expires_at: None,
+                        };
+                    }
+                    return Ok(EnableFunnelResult {
+                        ok: false,
+                        pending_approval: false,
+                        activation_url: Some(activation_url),
+                        message: msg,
+                        status: pre,
+                    });
+                }
+
+                const FUNNEL_APPROVAL_TIMEOUT_SECS: u64 = 300;
+                let now = chrono::Utc::now().timestamp();
+                let session_id = self.inner.funnel_session_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                {
+                    let mut act = self
+                        .inner
+                        .funnel_activation
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *act = FunnelActivationSnapshot {
+                        state: "awaiting_approval".to_string(),
+                        activation_url: Some(activation_url.clone()),
+                        message: Some(
+                            "等待你在浏览器批准 Tailscale Funnel，批准后将自动完成启用".to_string(),
+                        ),
+                        started_at: Some(now),
+                        expires_at: Some(now + FUNNEL_APPROVAL_TIMEOUT_SECS as i64),
+                    };
+                }
+                {
+                    let mut snap = self
+                        .inner
+                        .tunnel_health
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    snap.activation_url = Some(activation_url.clone());
+                    snap.last_error = Some("等待浏览器批准 Tailscale Funnel".to_string());
+                }
+
+                let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+                let mgr = self.clone();
+                let url_for_task = activation_url.clone();
+                let mut pending_guard = self
+                    .inner
+                    .pending_funnel
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let join = tokio::spawn(async move {
+                    let cleanup_drain = |tasks: &mut Vec<tokio::task::JoinHandle<()>>| {
+                        for task in tasks.drain(..) {
+                            task.abort();
+                        }
+                    };
+                    enum MonitorExit {
+                        Exited,
+                        Cancelled,
+                        TimedOut,
+                    }
+                    let exit = tokio::select! {
+                        _ = child.wait() => {
+                            cleanup_drain(&mut drain_tasks);
+                            MonitorExit::Exited
+                        }
+                        _ = &mut cancel_rx => {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            cleanup_drain(&mut drain_tasks);
+                            MonitorExit::Cancelled
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(FUNNEL_APPROVAL_TIMEOUT_SECS)) => {
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                            cleanup_drain(&mut drain_tasks);
+                            MonitorExit::TimedOut
+                        }
+                    };
+
+                    {
+                        let mut guard = mgr
+                            .inner
+                            .pending_funnel
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if guard
+                            .as_ref()
+                            .map(|s| s.session_id == session_id)
+                            .unwrap_or(false)
+                        {
+                            *guard = None;
+                        }
+                    }
+
+                    match exit {
+                        MonitorExit::Exited => {
+                            let mut activated = false;
+                            for attempt in 0..3u64 {
+                                if attempt > 0 {
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                }
+                                if let Ok(st) = crate::tunnel::detect_tailscale(port).await {
+                                    if st.funnel_active {
+                                        mgr.mark_tailscale_funnel_active(st.public_url.clone());
+                                        mgr.mark_funnel_activation_completed("Funnel 已启用");
+                                        activated = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !activated {
+                                let msg = "Tailscale Funnel 子进程已退出但未生效，请确认已在浏览器批准并重新尝试"
+                                    .to_string();
+                                mgr.mark_funnel_activation_failed(&msg);
+                                let mut snap = mgr
+                                    .inner
+                                    .tunnel_health
+                                    .write()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                snap.activation_url = None;
+                                snap.last_error = Some(msg);
+                            } else {
+                                let probe_mgr = mgr.clone();
+                                let probe_url = mgr.effective_public_base().map(|(u, _)| u);
+                                if let Some(probe_url) = probe_url {
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(Duration::from_secs(2)).await;
+                                        let res =
+                                            crate::tunnel::probe_public_health(&probe_url).await;
+                                        let now = chrono::Utc::now().timestamp();
+                                        let mut snap = probe_mgr
+                                            .inner
+                                            .tunnel_health
+                                            .write()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        if snap.public_url.as_deref() == Some(probe_url.as_str()) {
+                                            let _ = apply_probe_result(
+                                                &mut snap,
+                                                TunnelProvider::TailscaleFunnel,
+                                                &probe_url,
+                                                &res,
+                                                now,
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        MonitorExit::Cancelled => {}
+                        MonitorExit::TimedOut => {
+                            let msg = "等待浏览器批准超时，已自动清理后台进程，请重新点击开启"
+                                .to_string();
+                            mgr.mark_funnel_activation_failed(&msg);
+                            let mut snap = mgr
+                                .inner
+                                .tunnel_health
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner());
+                            snap.activation_url = None;
+                            snap.last_error = Some(msg);
+                        }
+                    }
+                });
+
+                *pending_guard = Some(PendingFunnelSession {
+                    session_id,
+                    port,
+                    activation_url: url_for_task,
+                    cancel_tx: Some(cancel_tx),
+                    join,
+                });
+                drop(pending_guard);
+
+                Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: true,
+                    activation_url: Some(activation_url),
+                    message: "已获取 Funnel 授权链接，请在浏览器批准，批准后将自动继续".into(),
+                    status: pre,
+                })
+            }
+            Ok(FunnelBeginOutcome::TimedOut { partial_output }) => {
+                let detail = partial_output
+                    .lines()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty());
+                let msg = match detail {
+                    Some(line) => format!("tailscale 命令超时（已自动清理子进程）: {line}"),
+                    None => "tailscale 命令超时（已自动清理子进程），请检查 Tailscale 状态后重试"
+                        .to_string(),
+                };
+                self.mark_funnel_activation_failed(&msg);
+                Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: false,
+                    activation_url: None,
+                    message: msg,
+                    status: crate::tunnel::detect_tailscale(port)
+                        .await
+                        .unwrap_or_default(),
+                })
+            }
+            Err(e) => {
+                self.mark_funnel_activation_failed(&e);
+                Ok(EnableFunnelResult {
+                    ok: false,
+                    pending_approval: false,
+                    activation_url: None,
+                    message: e,
+                    status: crate::tunnel::detect_tailscale(port)
+                        .await
+                        .unwrap_or_default(),
+                })
+            }
+        }
     }
 
     fn stop_health_watcher(&self) {
@@ -668,8 +1240,7 @@ impl BridgeManager {
                             let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
                             if self.is_running() && !self.inner.shutting_down.load(Ordering::SeqCst)
                             {
-                                let port = self.status().port;
-                                match crate::tunnel::enable_funnel(port).await {
+                                match self.enable_funnel_unlocked(false).await {
                                     Ok(result) => {
                                         if result.ok {
                                             if let Some(new_url) = result.status.public_url.clone()
@@ -878,6 +1449,7 @@ impl BridgeManager {
         if !self.is_running() {
             return Err("请先启动桥接服务，再开启零配置临时隧道".to_string());
         }
+        self.cancel_pending_funnel_unlocked(true).await;
         let old = {
             let mut guard = self
                 .inner
@@ -997,6 +1569,10 @@ impl BridgeManager {
 
     pub async fn stop_quick_tunnel(&self) -> QuickTunnelStatus {
         let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        self.stop_quick_tunnel_unlocked().await
+    }
+
+    async fn stop_quick_tunnel_unlocked(&self) -> QuickTunnelStatus {
         let old = {
             let mut guard = self
                 .inner
@@ -1150,6 +1726,12 @@ impl BridgeManager {
             tunnel_provider: provider.as_str().to_string(),
             tunnel_health,
             quick_tunnel,
+            funnel_activation: self
+                .inner
+                .funnel_activation
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         }
     }
 
@@ -1370,6 +1952,7 @@ impl BridgeManager {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.stop_health_watcher();
         let _tunnel_op = self.inner.tunnel_op_lock.lock().await;
+        self.cancel_pending_funnel_unlocked(true).await;
         let quick = {
             let mut guard = self
                 .inner
@@ -1411,6 +1994,7 @@ impl BridgeManager {
     pub fn stop_blocking(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.stop_health_watcher();
+        self.abort_pending_funnel_blocking();
         let quick = {
             let mut guard = self
                 .inner
@@ -1900,5 +2484,78 @@ mod tests {
             snap.grace_until,
             Some(1000 + QUICK_TUNNEL_STARTUP_GRACE_SECS)
         );
+    }
+
+    fn attach_pending_funnel_for_test(mgr: &BridgeManager, session_id: u64, port: u16) {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let join = tokio::spawn(async move {
+            let _ = rx.await;
+        });
+        *mgr.inner.funnel_activation.write().unwrap() = FunnelActivationSnapshot {
+            state: "awaiting_approval".to_string(),
+            activation_url: Some("https://login.tailscale.com/f/funnel?node=x".to_string()),
+            message: Some("等待浏览器批准 Tailscale Funnel".to_string()),
+            started_at: Some(1),
+            expires_at: Some(301),
+        };
+        {
+            let mut snap = mgr.inner.tunnel_health.write().unwrap();
+            snap.activation_url = Some("https://login.tailscale.com/f/funnel?node=x".to_string());
+            snap.last_error = Some("等待浏览器批准 Tailscale Funnel".to_string());
+        }
+        *mgr.inner.pending_funnel.lock().unwrap() = Some(PendingFunnelSession {
+            session_id,
+            port,
+            activation_url: "https://login.tailscale.com/f/funnel?node=x".to_string(),
+            cancel_tx: Some(tx),
+            join,
+        });
+    }
+
+    #[test]
+    fn status_defaults_funnel_activation_to_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        let st = mgr.status();
+        assert_eq!(st.funnel_activation.state, "idle");
+        assert!(st.funnel_activation.activation_url.is_none());
+        assert!(st.funnel_activation.message.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_funnel_activation_cleans_pending_session_and_resets_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        attach_pending_funnel_for_test(&mgr, 1, 8787);
+
+        let snap = mgr.cancel_funnel_activation().await;
+        assert_eq!(snap.state, "idle");
+        assert!(snap.activation_url.is_none());
+        assert!(mgr.inner.pending_funnel.lock().unwrap().is_none());
+        let st = mgr.status();
+        assert!(st.tunnel_health.activation_url.is_none());
+        assert!(st.tunnel_health.last_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_clears_pending_funnel_session_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        attach_pending_funnel_for_test(&mgr, 2, 8787);
+
+        let _ = mgr.stop().await;
+        assert!(mgr.inner.pending_funnel.lock().unwrap().is_none());
+        assert_eq!(mgr.status().funnel_activation.state, "idle");
+    }
+
+    #[tokio::test]
+    async fn stop_blocking_clears_pending_funnel_session_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+        attach_pending_funnel_for_test(&mgr, 3, 8787);
+
+        mgr.stop_blocking();
+        assert!(mgr.inner.pending_funnel.lock().unwrap().is_none());
+        assert_eq!(mgr.status().funnel_activation.state, "idle");
     }
 }

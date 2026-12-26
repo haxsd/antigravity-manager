@@ -5,7 +5,7 @@
 //! - 配置的持久化统一写入 `AppConfig.bridge`，由前端「桥接」页签驱动。
 
 use am_bridge::tunnel::{
-    detect_tailscale, disable_funnel, enable_funnel, EnableFunnelResult, PublicProbeResult,
+    detect_tailscale, EnableFunnelResult, FunnelActivationSnapshot, PublicProbeResult,
     QuickTunnelStatus, StartQuickTunnelResult, TunnelStatus,
 };
 use am_bridge::{
@@ -102,6 +102,14 @@ pub async fn bridge_detect_tunnel(
     let status = detect_tailscale(port).await?;
     if status.funnel_active {
         state.mark_tailscale_funnel_active(status.public_url.clone());
+    } else {
+        let current = state.status();
+        if current.tunnel_provider == "tailscale_funnel"
+            && status.installed
+            && status.backend_state == "Running"
+        {
+            state.clear_tailscale_funnel();
+        }
     }
     Ok(status)
 }
@@ -130,26 +138,26 @@ pub async fn bridge_stop_quick_tunnel(
     Ok(state.stop_quick_tunnel().await)
 }
 
-/// 一键启用 Funnel（首次可能需要用户点击激活链接）。
+/// 一键启用 Funnel（首次会自动托管子进程等待浏览器批准）。
 #[tauri::command]
 pub async fn bridge_enable_funnel(
     state: tauri::State<'_, BridgeManager>,
 ) -> CmdResult<EnableFunnelResult> {
-    let port = state.status().port;
-    let _ = state.stop_quick_tunnel().await;
-    let result = enable_funnel(port).await?;
-    if result.ok {
-        state.mark_tailscale_funnel_active(result.status.public_url.clone());
-    }
-    Ok(result)
+    state.enable_funnel(true).await
 }
 
 /// 关闭 Funnel 映射。
 #[tauri::command]
 pub async fn bridge_disable_funnel(state: tauri::State<'_, BridgeManager>) -> CmdResult<String> {
-    let text = disable_funnel().await?;
-    state.clear_tailscale_funnel();
-    Ok(text)
+    state.disable_funnel().await
+}
+
+/// 取消正在等待浏览器批准的 Funnel 授权会话并回收后台子进程。
+#[tauri::command]
+pub async fn bridge_cancel_funnel_activation(
+    state: tauri::State<'_, BridgeManager>,
+) -> CmdResult<FunnelActivationSnapshot> {
+    Ok(state.cancel_funnel_activation().await)
 }
 
 /// 探测公网 `/health` 是否有响应。

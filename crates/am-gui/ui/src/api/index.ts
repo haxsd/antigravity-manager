@@ -239,6 +239,7 @@ export interface BridgeStatus {
   tunnel_provider?: BridgeTunnelProvider | string;
   tunnel_health?: BridgeTunnelHealth;
   quick_tunnel?: BridgeQuickTunnelStatus;
+  funnel_activation?: BridgeFunnelActivation;
 }
 
 export interface BridgePairingCode {
@@ -291,6 +292,15 @@ export interface BridgeTunnelStatus {
   public_url?: string | null;
   funnel_active: boolean;
   funnel_target?: string | null;
+  error?: string | null;
+}
+
+export interface BridgeFunnelActivation {
+  state: 'idle' | 'starting' | 'awaiting_approval' | 'completed' | 'failed' | string;
+  activation_url?: string | null;
+  message?: string | null;
+  started_at?: number | null;
+  expires_at?: number | null;
 }
 
 export type BridgeTunnelProvider =
@@ -334,6 +344,7 @@ export interface BridgeStartQuickTunnelResult {
 
 export interface BridgeEnableFunnelResult {
   ok: boolean;
+  pending_approval?: boolean;
   activation_url?: string | null;
   message: string;
   status: BridgeTunnelStatus;
@@ -1070,6 +1081,7 @@ export const api = {
         public_url: null,
         funnel_active: false,
         funnel_target: null,
+        error: null,
       };
     }
     return invokeTauri<BridgeTunnelStatus>('bridge_detect_tunnel');
@@ -1079,6 +1091,7 @@ export const api = {
     if (!isTauri()) {
       return {
         ok: false,
+        pending_approval: false,
         activation_url: null,
         message: '仅桌面端可用',
         status: {
@@ -1088,6 +1101,7 @@ export const api = {
           public_url: null,
           funnel_active: false,
           funnel_target: null,
+          error: null,
         },
       };
     }
@@ -1097,6 +1111,19 @@ export const api = {
   async bridgeDisableFunnel(): Promise<string> {
     if (!isTauri()) return '';
     return invokeTauri<string>('bridge_disable_funnel');
+  },
+
+  async bridgeCancelFunnelActivation(): Promise<BridgeFunnelActivation> {
+    if (!isTauri()) {
+      return {
+        state: 'idle',
+        activation_url: null,
+        message: null,
+        started_at: null,
+        expires_at: null,
+      };
+    }
+    return invokeTauri<BridgeFunnelActivation>('bridge_cancel_funnel_activation');
   },
 
   async bridgeDetectQuickTunnel(): Promise<BridgeQuickTunnelStatus> {
@@ -1370,5 +1397,12 @@ let MOCK_BRIDGE_STATUS: BridgeStatus = {
     public_url: null,
     target_port: null,
     error: null,
+  },
+  funnel_activation: {
+    state: 'idle',
+    activation_url: null,
+    message: null,
+    started_at: null,
+    expires_at: null,
   },
 };
