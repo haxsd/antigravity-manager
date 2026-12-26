@@ -92,10 +92,38 @@ pub fn is_known_tool(name: &str) -> bool {
     )
 }
 
+/// 未知工具报错，附上当前档位下编辑距离最近的可用工具名（差距过大则不提示）。
+fn unknown_tool_message(name: &str, profile: SecurityProfile) -> String {
+    let closest = tool_definitions(profile)
+        .iter()
+        .filter_map(|d| d.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .map(|candidate| (edit_distance(name, &candidate), candidate))
+        .min_by_key(|(dist, _)| *dist)
+        .filter(|(dist, _)| *dist <= (name.chars().count() / 3).max(3));
+    match closest {
+        Some((_, candidate)) => format!("未知工具: {name}，你是不是想调用 {candidate}？"),
+        None => format!("未知工具: {name}"),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 /// 统一工具分发入口。
 pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutput, String> {
     if !is_known_tool(name) {
-        return Err(format!("未知工具: {name}"));
+        return Err(unknown_tool_message(name, ctx.profile));
     }
     let allowed = tool_definitions(ctx.profile)
         .iter()
@@ -191,4 +219,22 @@ pub(crate) fn bool_arg(args: &Value, key: &str, default: bool) -> bool {
 
 pub(crate) fn u64_arg(args: &Value, key: &str, default: u64) -> u64 {
     args.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_tool_suggests_closest_name() {
+        let msg = unknown_tool_message("file_read", SecurityProfile::Standard);
+        assert!(msg.contains("files_read"), "{msg}");
+        // power 专属工具不在 readonly 档位的提示范围内
+        let msg = unknown_tool_message("shell_exe", SecurityProfile::ReadOnly);
+        assert!(!msg.contains("shell_exec"), "{msg}");
+        assert_eq!(
+            unknown_tool_message("totally_unrelated_xyz", SecurityProfile::Power),
+            "未知工具: totally_unrelated_xyz"
+        );
+    }
 }

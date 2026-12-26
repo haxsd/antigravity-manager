@@ -148,6 +148,7 @@ async fn register_client(State(state): State<ApiState>, body: Json<Value>) -> Re
             "at most 10 redirect_uris are allowed",
         );
     }
+    let extra_hosts = state.manager.config().allowed_redirect_hosts;
     for uri in &redirect_uris {
         if uri.chars().count() > 512 {
             return json_err(
@@ -156,11 +157,12 @@ async fn register_client(State(state): State<ApiState>, body: Json<Value>) -> Re
                 "each redirect_uri must be at most 512 characters",
             );
         }
-        if !is_allowed_redirect_uri(uri) {
+        if !is_allowed_redirect_uri(uri, &extra_hosts) {
             return json_err(
                 StatusCode::BAD_REQUEST,
                 "invalid_redirect_uri",
-                "redirect_uri must be https:// or a local loopback http:// address",
+                "redirect_uri host is not allowed: only known Gemini / Claude / ChatGPT callbacks, \
+                 local loopback, or hosts added in bridge advanced settings",
             );
         }
     }
@@ -213,19 +215,69 @@ struct AuthorizeQuery {
     error: Option<String>,
 }
 
-/// 仅允许 https:// 或本机回环 http://（localhost / 127.0.0.1 / [::1]）作为回调地址。
-fn is_allowed_redirect_uri(uri: &str) -> bool {
-    let lower = uri.trim().to_ascii_lowercase();
-    if lower.starts_with("https://") && lower.len() > "https://".len() {
-        return true;
+/// 默认放行的官方网页客户端 OAuth 回调主机（精确匹配，不做子域通配）。
+///
+/// - Gemini（Google 连接应用平台 / Gemini Enterprise）：`oauth-redirect*.googleusercontent.com`、
+///   `vertexaisearch.cloud.google.com`，以及 `gemini.google.com`
+/// - Claude：`claude.ai`、`claude.com`
+/// - ChatGPT：`chatgpt.com`、`chat.openai.com`
+///
+/// 其他客户端需在桥接高级设置的「额外允许的回调域名」里手动添加。
+pub const DEFAULT_REDIRECT_HOSTS: &[&str] = &[
+    "gemini.google.com",
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+    "vertexaisearch.cloud.google.com",
+    "claude.ai",
+    "claude.com",
+    "chatgpt.com",
+    "chat.openai.com",
+];
+
+const LOOPBACK_HOSTS: &[&str] = &["localhost", "127.0.0.1", "[::1]"];
+
+/// 把用户填写的额外域名规整为小写主机名；容忍 `https://` 前缀与末尾 `/`，
+/// 含路径、端口、通配符、用户信息或空白的条目视为无效并忽略。
+fn normalize_extra_host(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let host = lower
+        .strip_prefix("https://")
+        .unwrap_or(&lower)
+        .trim_end_matches('/');
+    let valid = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    valid.then(|| host.to_string())
+}
+
+/// 回调地址白名单：
+/// - 本机回环（localhost / 127.0.0.1 / [::1]）允许 http 与 https，端口任意；
+/// - 其余只允许 https，且主机必须精确命中 [`DEFAULT_REDIRECT_HOSTS`] 或用户配置的额外域名；
+/// - 带用户信息（`user@host`）的地址一律拒绝，防止伪装。
+fn is_allowed_redirect_uri(uri: &str, extra_hosts: &[String]) -> bool {
+    let Ok(url) = reqwest::Url::parse(uri.trim()) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
     }
-    ["http://localhost", "http://127.0.0.1", "http://[::1]"]
-        .iter()
-        .any(|prefix| {
-            lower.strip_prefix(prefix).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
-            })
-        })
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    match url.scheme() {
+        "http" => LOOPBACK_HOSTS.contains(&host.as_str()),
+        "https" => {
+            LOOPBACK_HOSTS.contains(&host.as_str())
+                || DEFAULT_REDIRECT_HOSTS.contains(&host.as_str())
+                || extra_hosts
+                    .iter()
+                    .filter_map(|h| normalize_extra_host(h))
+                    .any(|h| h == host)
+        }
+        _ => false,
+    }
 }
 
 fn redirect_host_of(uri: &str) -> String {
@@ -258,13 +310,17 @@ async fn authorize_page(
                 .into_response(),
         );
     };
-    if !allowed_uris.iter().any(|u| u == &redirect_uri) {
+    // 旧版注册时未做域名白名单：授权时再按当前白名单复核一次
+    let extra_hosts = state.manager.config().allowed_redirect_hosts;
+    if !allowed_uris.iter().any(|u| u == &redirect_uri)
+        || !is_allowed_redirect_uri(&redirect_uri, &extra_hosts)
+    {
         return with_cors(
             (
                 StatusCode::BAD_REQUEST,
                 Html(
                     "<!doctype html><meta charset=\"utf-8\"><body style=\"font-family:system-ui;padding:40px\">\
-                     <h2>回调地址不匹配</h2><p>redirect_uri 与注册信息不一致，已拒绝授权。</p></body>"
+                     <h2>回调地址不匹配</h2><p>redirect_uri 与注册信息不一致，或不在允许的回调域名内，已拒绝授权。</p></body>"
                         .to_string(),
                 ),
             )
@@ -446,7 +502,10 @@ async fn authorize_submit(
             "unknown client_id",
         );
     };
-    if !allowed_uris.iter().any(|u| u == &form.redirect_uri) {
+    let extra_hosts = state.manager.config().allowed_redirect_hosts;
+    if !allowed_uris.iter().any(|u| u == &form.redirect_uri)
+        || !is_allowed_redirect_uri(&form.redirect_uri, &extra_hosts)
+    {
         return json_err(
             StatusCode::BAD_REQUEST,
             "invalid_redirect_uri",
@@ -743,6 +802,76 @@ pub fn oauth_routes() -> Router<ApiState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_allows_default_official_hosts() {
+        for uri in [
+            "https://claude.ai/api/mcp/auth_callback",
+            "https://claude.com/api/mcp/auth_callback",
+            "https://chatgpt.com/connector_platform_oauth_redirect",
+            "https://chat.openai.com/connector/oauth/abc",
+            "https://oauth-redirect.googleusercontent.com/r/project-id",
+            "https://vertexaisearch.cloud.google.com/oauth-redirect",
+            "https://gemini.google.com/callback",
+            "HTTPS://Claude.AI/api/mcp/auth_callback",
+        ] {
+            assert!(is_allowed_redirect_uri(uri, &[]), "{uri} should be allowed");
+        }
+    }
+
+    #[test]
+    fn redirect_allows_loopback() {
+        for uri in [
+            "http://localhost:3118/callback",
+            "http://127.0.0.1/callback",
+            "http://[::1]:8080/cb",
+            "https://localhost:8443/cb",
+        ] {
+            assert!(is_allowed_redirect_uri(uri, &[]), "{uri} should be allowed");
+        }
+    }
+
+    #[test]
+    fn redirect_rejects_unknown_and_spoofed_hosts() {
+        for uri in [
+            "https://evil.com/cb",
+            "https://evil-claude.ai/cb",
+            "https://claude.ai.evil.com/cb",
+            "https://sub.claude.ai/cb",
+            "https://claude.ai@evil.com/cb",
+            "https://user:pass@claude.ai/cb",
+            "http://claude.ai/api/mcp/auth_callback",
+            "http://evil.com/cb",
+            "http://localhost.evil.com/cb",
+            "javascript:alert(1)",
+            "https://",
+            "not a url",
+        ] {
+            assert!(
+                !is_allowed_redirect_uri(uri, &[]),
+                "{uri} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_allows_configured_extra_hosts() {
+        let extra = vec![
+            " Example.COM ".to_string(),
+            "https://mcp.partner.dev/".to_string(),
+            "*.wild.dev".to_string(),
+        ];
+        assert!(is_allowed_redirect_uri("https://example.com/cb", &extra));
+        assert!(is_allowed_redirect_uri(
+            "https://mcp.partner.dev/oauth",
+            &extra
+        ));
+        // 精确匹配：子域与通配条目都不放行，http 也不放行
+        assert!(!is_allowed_redirect_uri("https://a.example.com/cb", &extra));
+        assert!(!is_allowed_redirect_uri("https://x.wild.dev/cb", &extra));
+        assert!(!is_allowed_redirect_uri("http://example.com/cb", &extra));
+        assert!(!is_allowed_redirect_uri("https://example.com/cb", &[]));
+    }
 
     #[test]
     fn urlencode_escapes_reserved() {

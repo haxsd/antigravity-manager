@@ -36,6 +36,8 @@ pub enum BridgeError {
     Invalid(String),
     #[error("internal error: {0}")]
     Internal(String),
+    #[error("restore conflict: {0}")]
+    RestoreConflict(Box<crate::checkpoint::RestoreConflict>),
 }
 
 impl From<BridgeError> for String {
@@ -1475,11 +1477,16 @@ impl BridgeManager {
         self.inner.checkpoints.diff(&ws, id)
     }
 
-    pub fn restore_checkpoint(&self, id: &str) -> Result<CheckpointSummary, BridgeError> {
+    /// 还原快照；`force = false` 时若文件在 AI 改动后又被改过会返回冲突而不写入。
+    pub fn restore_checkpoint(
+        &self,
+        id: &str,
+        force: bool,
+    ) -> Result<CheckpointSummary, BridgeError> {
         let ws = self
             .current_workspace()?
             .ok_or_else(|| BridgeError::Invalid("尚未配置工作区目录".into()))?;
-        let meta = self.inner.checkpoints.restore(&ws, id)?;
+        let meta = self.inner.checkpoints.restore(&ws, id, force)?;
         Ok(CheckpointSummary {
             id: meta.id,
             action: meta.action,

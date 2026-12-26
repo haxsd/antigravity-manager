@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::state::BridgeError;
 
@@ -31,6 +32,80 @@ impl ChangeAction {
     }
 }
 
+/// AI 改动完成后目标文件的状态，用于还原前检测用户是否又手动改过。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AfterState {
+    /// 改动后文件存在，记录其 SHA-256
+    Present { sha256: String },
+    /// 改动后文件不存在（如 files_delete）
+    Absent,
+}
+
+impl AfterState {
+    fn sha256(&self) -> Option<String> {
+        match self {
+            AfterState::Present { sha256 } => Some(sha256.clone()),
+            AfterState::Absent => None,
+        }
+    }
+}
+
+/// 读取目标路径当前状态（文件存在则计算 SHA-256）。
+fn current_state(path: &Path) -> Result<AfterState, BridgeError> {
+    if path.is_file() {
+        let bytes = std::fs::read(path)?;
+        Ok(AfterState::Present {
+            sha256: hex::encode(Sha256::digest(&bytes)),
+        })
+    } else if path.exists() {
+        // 被替换成目录等非文件：视为与记录不一致
+        Ok(AfterState::Present {
+            sha256: "not-a-file".into(),
+        })
+    } else {
+        Ok(AfterState::Absent)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictReason {
+    /// AI 改完后文件又被修改
+    Modified,
+    /// AI 改完后文件被删除
+    Deleted,
+    /// AI 删除后文件又被重新创建
+    Recreated,
+}
+
+/// 还原冲突：磁盘当前内容与 AI 改完后的记录不一致，默认拒绝静默覆盖。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreConflict {
+    pub id: String,
+    pub path: String,
+    pub reason: ConflictReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_sha256: Option<String>,
+}
+
+impl std::fmt::Display for RestoreConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = match self.reason {
+            ConflictReason::Modified => "又被修改过",
+            ConflictReason::Deleted => "已被删除",
+            ConflictReason::Recreated => "又被重新创建",
+        };
+        write!(
+            f,
+            "{} 在 AI 改动后{what}，为避免覆盖你的改动已拒绝还原；确认覆盖请强制还原（force）",
+            self.path
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckpointMeta {
     pub id: String,
@@ -42,6 +117,9 @@ pub struct CheckpointMeta {
     pub existed: bool,
     pub original_size: u64,
     pub created_at: i64,
+    /// AI 改动完成后的文件状态；旧版快照没有该字段，还原时跳过冲突检查
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_state: Option<AfterState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +212,7 @@ impl CheckpointStore {
             existed,
             original_size,
             created_at: chrono::Utc::now().timestamp(),
+            after_state: None,
         };
         std::fs::write(
             self.dir.join(format!("{id}.meta.json")),
@@ -141,6 +220,18 @@ impl CheckpointStore {
         )?;
         self.prune_locked()?;
         Ok(meta)
+    }
+
+    /// 写入/删除完成后调用：记录目标文件改完后的状态（SHA-256 或已不存在）。
+    pub fn record_after(&self, id: &str, target: &Path) -> Result<(), BridgeError> {
+        let _guard = self.lock();
+        let mut meta = self.load_meta(id)?;
+        meta.after_state = Some(current_state(target)?);
+        std::fs::write(
+            self.dir.join(format!("{id}.meta.json")),
+            serde_json::to_vec_pretty(&meta)?,
+        )?;
+        Ok(())
     }
 
     fn verify_meta_in_workspace(
@@ -280,10 +371,37 @@ impl CheckpointStore {
     }
 
     /// 原子回滚到快照状态（强校验当前工作区归属，防止跨工作区覆盖）。
-    pub fn restore(&self, current_ws: &Path, id: &str) -> Result<CheckpointMeta, BridgeError> {
+    ///
+    /// `force = false` 时先比对磁盘当前状态与 AI 改完后的记录：不一致（用户又改过 / 删过 /
+    /// 重建过）则返回 [`BridgeError::RestoreConflict`]，不做任何写入。旧快照无记录时照常还原。
+    pub fn restore(
+        &self,
+        current_ws: &Path,
+        id: &str,
+        force: bool,
+    ) -> Result<CheckpointMeta, BridgeError> {
         let _guard = self.lock();
         let meta = self.load_meta(id)?;
         let target = Self::verify_meta_in_workspace(&meta, current_ws)?;
+        if !force {
+            if let Some(expected) = &meta.after_state {
+                let current = current_state(&target)?;
+                if &current != expected {
+                    let reason = match (expected, &current) {
+                        (AfterState::Present { .. }, AfterState::Absent) => ConflictReason::Deleted,
+                        (AfterState::Absent, _) => ConflictReason::Recreated,
+                        _ => ConflictReason::Modified,
+                    };
+                    return Err(BridgeError::RestoreConflict(Box::new(RestoreConflict {
+                        id: meta.id.clone(),
+                        path: meta.rel_path.clone(),
+                        reason,
+                        expected_sha256: expected.sha256(),
+                        current_sha256: current.sha256(),
+                    })));
+                }
+            }
+        }
         if meta.existed {
             let backup_path = self.dir.join(format!("{id}.bak"));
             let bytes = std::fs::read(&backup_path)?;
@@ -443,9 +561,119 @@ mod tests {
         assert!(diff.diff.contains("-original"));
         assert!(diff.diff.contains("+changed"));
 
-        store.restore(&work, &meta.id).unwrap();
+        store.restore(&work, &meta.id, false).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
         assert_eq!(store.list(Some(&work), 10).unwrap().len(), 1);
+    }
+
+    fn setup_modified(dir: &Path) -> (CheckpointStore, PathBuf, PathBuf, CheckpointMeta) {
+        let store = CheckpointStore::open(dir).unwrap();
+        let work = dir.join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("a.txt");
+        std::fs::write(&file, "original\n").unwrap();
+        let meta = store
+            .create(&work, &file, "a.txt", ChangeAction::Modify)
+            .unwrap();
+        std::fs::write(&file, "ai edit\n").unwrap();
+        store.record_after(&meta.id, &file).unwrap();
+        (store, work, file, meta)
+    }
+
+    #[test]
+    fn restore_without_conflict_after_recorded_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work, file, meta) = setup_modified(dir.path());
+        store.restore(&work, &meta.id, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
+    }
+
+    #[test]
+    fn restore_blocks_when_user_modified_after_ai() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work, file, meta) = setup_modified(dir.path());
+        std::fs::write(&file, "user edit\n").unwrap();
+        match store.restore(&work, &meta.id, false) {
+            Err(BridgeError::RestoreConflict(c)) => {
+                assert_eq!(c.path, "a.txt");
+                assert_eq!(c.reason, ConflictReason::Modified);
+                assert!(c.expected_sha256.is_some() && c.current_sha256.is_some());
+                assert_ne!(c.expected_sha256, c.current_sha256);
+            }
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        // 未做任何写入
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "user edit\n");
+    }
+
+    #[test]
+    fn restore_blocks_when_user_deleted_after_ai() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work, file, meta) = setup_modified(dir.path());
+        std::fs::remove_file(&file).unwrap();
+        match store.restore(&work, &meta.id, false) {
+            Err(BridgeError::RestoreConflict(c)) => {
+                assert_eq!(c.reason, ConflictReason::Deleted);
+                assert!(c.current_sha256.is_none());
+            }
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn restore_blocks_when_deleted_file_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("d.txt");
+        std::fs::write(&file, "keep\n").unwrap();
+        let meta = store
+            .create(&work, &file, "d.txt", ChangeAction::Delete)
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        store.record_after(&meta.id, &file).unwrap();
+        std::fs::write(&file, "new by user\n").unwrap();
+        match store.restore(&work, &meta.id, false) {
+            Err(BridgeError::RestoreConflict(c)) => assert_eq!(c.reason, ConflictReason::Recreated),
+            other => panic!("expected conflict, got {other:?}"),
+        }
+        std::fs::remove_file(&file).unwrap();
+        store.restore(&work, &meta.id, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn force_restore_overrides_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work, file, meta) = setup_modified(dir.path());
+        std::fs::write(&file, "user edit\n").unwrap();
+        assert!(store.restore(&work, &meta.id, false).is_err());
+        store.restore(&work, &meta.id, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
+    }
+
+    #[test]
+    fn legacy_checkpoint_without_after_state_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("a.txt");
+        std::fs::write(&file, "original\n").unwrap();
+        let meta = store
+            .create(&work, &file, "a.txt", ChangeAction::Modify)
+            .unwrap();
+        // 模拟旧版快照：元数据里没有 after_state 字段
+        let meta_path = store.dir().join(format!("{}.meta.json", meta.id));
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("after_state");
+        std::fs::write(&meta_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        std::fs::write(&file, "whatever\n").unwrap();
+        store.restore(&work, &meta.id, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original\n");
     }
 
     #[test]
@@ -460,7 +688,7 @@ mod tests {
             .unwrap();
         assert!(!meta.existed);
         std::fs::write(&file, "hello").unwrap();
-        store.restore(&work, &meta.id).unwrap();
+        store.restore(&work, &meta.id, false).unwrap();
         assert!(!file.exists());
     }
 
@@ -549,12 +777,12 @@ mod tests {
         assert!(store.list(None, 10).unwrap().is_empty());
         assert!(store.list(Some(&ws2), 10).unwrap().is_empty());
         assert!(store.diff(&ws2, &meta.id).is_err());
-        assert!(store.restore(&ws2, &meta.id).is_err());
+        assert!(store.restore(&ws2, &meta.id, false).is_err());
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "v2");
 
         // 切回 ws1 可正常恢复
         assert_eq!(store.list(Some(&ws1), 10).unwrap().len(), 1);
-        store.restore(&ws1, &meta.id).unwrap();
+        store.restore(&ws1, &meta.id, false).unwrap();
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "v1");
     }
 }

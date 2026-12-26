@@ -221,6 +221,8 @@ export interface BridgeConfig {
   auto_tunnel_funnel: boolean;
   public_url_override?: string | null;
   health_watch_enabled?: boolean;
+  /** 额外允许的 OAuth 回调域名（精确主机名）；默认已放行 Gemini / Claude / ChatGPT 官方回调与本机回环 */
+  allowed_redirect_hosts?: string[];
 }
 
 export interface BridgeStatus {
@@ -1170,9 +1172,10 @@ export const api = {
     return invokeTauri<BridgeCheckpointDiff>('bridge_get_checkpoint_diff', { id });
   },
 
-  async bridgeRestoreCheckpoint(id: string): Promise<BridgeCheckpointSummary> {
+  /** 文件在 AI 改动后又被改过时会以 `restore conflict:` 开头的错误拒绝，需 force 才覆盖 */
+  async bridgeRestoreCheckpoint(id: string, force = false): Promise<BridgeCheckpointSummary> {
     if (!isTauri()) throw new Error('仅桌面端可用');
-    return invokeTauri<BridgeCheckpointSummary>('bridge_restore_checkpoint', { id });
+    return invokeTauri<BridgeCheckpointSummary>('bridge_restore_checkpoint', { id, force });
   },
 
   // ---------------- 26. 后台任务日志守护 ----------------

@@ -17,9 +17,10 @@ Safe-by-default design:
 | **Loopback only** | Binds `127.0.0.1` and never exposes the LAN; public access only through an HTTPS tunnel you explicitly enable |
 | **OAuth 2.1 + PKCE** | The official Google MCP flow — no password, no cookie scraping |
 | **One-time pairing code** | 8 characters, valid for 120 seconds, single use |
+| **Callback host allowlist** | OAuth callbacks are only accepted for the official Gemini / Claude / ChatGPT callback hosts and local loopback; add other hosts in Advanced settings |
 | **Directory sandbox** | Every path is jailed inside the chosen folder; `..`, absolute paths and symlink escapes are rejected |
 | **Sensitive files blocked** | `.env`, private keys, `.ssh`, `.git`, `node_modules` are always refused |
-| **Snapshot before write** | Every mutation is snapshotted first; inspect the diff and roll back in one click |
+| **Snapshot before write** | Every mutation is snapshotted first; inspect the diff and roll back in one click. Restore first checks whether you edited the file after the AI did, so your edits are not silently overwritten |
 | **Emergency write pause** | One switch turns AI read-only |
 | **Full audit log** | Every tool call is recorded (time, tool, summary, result, duration) |
 
@@ -62,7 +63,7 @@ Open Antigravity Manager → 4th tab **"Bridge"**.
 | :--- | :--- | :--- |
 | **Read-only audit** (8 tools) | Let AI read and explain a codebase | View files, read Word/PDF, view images only |
 | **Standard read-write** (13 tools, recommended) | Day-to-day coding and editing | Read/write text & edit `.docx` in place with snapshots and rollback; no terminal |
-| **Full development** (14 tools) | AI needs to build or run tests | Adds restricted terminal commands (allowlist + directory jail) |
+| **Full development** (14 tools) | AI needs to build or run tests | Adds terminal commands (working directory confined to the workspace, **no command allowlist** — see the note below) |
 
 > When unsure, use **Standard** — it covers ~95% of real work.
 
@@ -120,7 +121,9 @@ Same flow: **Settings → Connectors / Custom MCP** → address → pairing code
 | Write file | `files_write` | ❌ | ✅ | ✅ | Create or overwrite a plain text file |
 | Delete file | `files_delete` | ❌ | ✅ | ✅ | Delete a file |
 | Snapshots | `checkpoints_manage` | ❌ | ✅ | ✅ | List / inspect / restore snapshots |
-| Run command | `shell_exec` | ❌ | ❌ | ✅ | Restricted terminal (allowlist + jail) |
+| Run command | `shell_exec` | ❌ | ❌ | ✅ | Terminal command (working directory confined to the workspace; no command allowlist) |
+
+> **What `shell_exec` actually enforces**: the working directory must be inside the workspace; a 30 s default / 120 s max timeout that kills the whole process tree; pure `sleep`/wait commands are refused; output over 16 KB is truncated and secrets are redacted. There is **no command allowlist** — commands run as your user and can in principle reach files outside the workspace — and `allow_network` is a reserved field that **does not block network access yet**. Only enable Full development when you trust the AI and the authorised client.
 
 Tool totals: **8 / 13 / 14**.
 
@@ -141,6 +144,7 @@ While running, the **Pause writes** button sits in the top-right. One click turn
 1. Switch to **Snapshots & rollback**.
 2. Click **View changes** for a green/red highlighted diff.
 3. Click **Restore** to put the file back.
+4. If you edited or deleted the file yourself after the AI changed it, restore stops and a dialog lists the conflicting file; click **Force restore** only if you want to discard your own edits. AI clients calling `checkpoints_manage` get the same structured conflict and must pass `force=true` to overwrite. Snapshots from older versions have no post-edit record and restore as before.
 
 ### 6.4 Revoke access
 
@@ -160,6 +164,7 @@ The bar at the bottom of the page shows a one-line summary (port / autostart / t
 | Funnel switch | Temporarily open/close the public tunnel; the target mapping is shown below |
 | Listen port | `8787` by default, 1024–65535, save after editing |
 | Public base URL override | Custom HTTPS hostname (Option B); takes priority over auto-detection |
+| Extra allowed OAuth callback hosts | By default only the official callback hosts of Gemini (`oauth-redirect*.googleusercontent.com`, `vertexaisearch.cloud.google.com`, `gemini.google.com`), Claude (`claude.ai`, `claude.com`) and ChatGPT (`chatgpt.com`, `chat.openai.com`) plus local loopback are accepted. To connect another client, add its callback hostname (e.g. `mcp.example.com`), comma separated, exact match without subdomains, then Save |
 
 ---
 

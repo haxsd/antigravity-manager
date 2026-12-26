@@ -192,11 +192,14 @@ pub fn bridge_get_checkpoint_diff(
     state.checkpoint_diff(&id).map_err(|e| e.to_string())
 }
 
-/// 一键回滚到指定快照。
+/// 一键回滚到指定快照；文件在 AI 改动后又被改过时返回冲突，需 `force = true` 才覆盖。
 #[tauri::command]
 pub fn bridge_restore_checkpoint(
     state: tauri::State<'_, BridgeManager>,
     id: String,
+    force: Option<bool>,
 ) -> CmdResult<BridgeCheckpointSummary> {
-    state.restore_checkpoint(&id).map_err(|e| e.to_string())
+    state
+        .restore_checkpoint(&id, force.unwrap_or(false))
+        .map_err(|e| e.to_string())
 }

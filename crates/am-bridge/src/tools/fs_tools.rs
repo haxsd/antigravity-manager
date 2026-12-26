@@ -246,6 +246,7 @@ pub fn def_checkpoints_manage() -> Value {
         json!({
             "action": {"type": "string", "enum": ["list", "diff", "restore"]},
             "id": {"type": "string", "description": "快照 ID（diff/restore 必填）"},
+            "force": {"type": "boolean", "description": "restore 时若文件在 AI 改动后又被改过会返回冲突；确认覆盖用户改动时才设为 true"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50}
         }),
         vec!["action"],
@@ -1387,6 +1388,7 @@ fn commit_prepared_patches(
             .and_then(|checkpoint| {
                 writer(&p.target, p.final_text.as_bytes())
                     .map_err(|e| format!("写入 {} 失败: {e}", p.rel))?;
+                record_after_best_effort(checkpoints, &checkpoint.id, &p.target);
                 Ok(checkpoint)
             });
 
@@ -1416,7 +1418,8 @@ fn commit_prepared_patches(
     if let Some(err) = failure {
         let mut rollback_failures: Vec<String> = Vec::new();
         for id in applied.iter().rev() {
-            if let Err(e) = checkpoints.restore(root, id) {
+            // 自动回滚本次刚写入的文件，无需冲突检查
+            if let Err(e) = checkpoints.restore(root, id, true) {
                 rollback_failures.push(format!("{id}: {e}"));
             }
         }
@@ -1522,6 +1525,7 @@ pub async fn files_write(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, 
         .create(&root, &target, &rel, action)
         .map_err(|e| e.to_string())?;
     atomic_write(&target, content.as_bytes()).map_err(|e| e.to_string())?;
+    record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
     ok(json!({
         "path": rel,
         "bytes_written": content.len(),
@@ -1543,7 +1547,19 @@ pub async fn files_delete(ctx: &ToolContext, args: &Value) -> Result<ToolOutput,
         .create(&root, &target, &rel, ChangeAction::Delete)
         .map_err(|e| e.to_string())?;
     std::fs::remove_file(&target).map_err(|e| e.to_string())?;
+    record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
     ok(json!({"path": rel, "deleted": true, "checkpoint_id": checkpoint.id}))
+}
+
+/// 写入/删除后记录改完后的哈希；失败只记日志（该快照还原时退化为不做冲突检查）。
+pub(crate) fn record_after_best_effort(
+    checkpoints: &crate::checkpoint::CheckpointStore,
+    id: &str,
+    target: &Path,
+) {
+    if let Err(e) = checkpoints.record_after(id, target) {
+        tracing::warn!("记录快照 {id} 改动后哈希失败: {e}");
+    }
 }
 
 pub async fn checkpoints_manage(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, String> {
@@ -1569,10 +1585,20 @@ pub async fn checkpoints_manage(ctx: &ToolContext, args: &Value) -> Result<ToolO
         "restore" => {
             ensure_writable(ctx.profile, ctx.writes_paused).map_err(|e| e.to_string())?;
             let id = str_arg(args, "id").ok_or("缺少 id")?;
+            let force = bool_arg(args, "force", false);
             let meta = ctx
                 .checkpoints
-                .restore(&root, &id)
-                .map_err(|e| e.to_string())?;
+                .restore(&root, &id, force)
+                .map_err(|e| match e {
+                    crate::state::BridgeError::RestoreConflict(c) => json!({
+                        "error": "restore_conflict",
+                        "message": c.to_string(),
+                        "conflicts": [*c],
+                        "hint": "先向用户确认是否覆盖其手动改动；确认后带 force=true 重试",
+                    })
+                    .to_string(),
+                    other => other.to_string(),
+                })?;
             ok(json!({"restored": true, "id": meta.id, "path": meta.rel_path}))
         }
         other => Err(format!("不支持的 action: {other}")),
