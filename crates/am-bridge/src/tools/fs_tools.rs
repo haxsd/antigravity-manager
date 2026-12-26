@@ -1386,9 +1386,15 @@ fn commit_prepared_patches(
                     .map_err(|e| e.to_string())
             })
             .and_then(|checkpoint| {
-                writer(&p.target, p.final_text.as_bytes())
-                    .map_err(|e| format!("写入 {} 失败: {e}", p.rel))?;
-                record_after_best_effort(checkpoints, &checkpoint.id, &p.target);
+                if let Err(e) = writer(&p.target, p.final_text.as_bytes()) {
+                    let _ = checkpoints.discard(&checkpoint.id);
+                    return Err(format!("写入 {} 失败: {e}", p.rel));
+                }
+                record_after_state_best_effort(
+                    checkpoints,
+                    &checkpoint.id,
+                    crate::checkpoint::AfterState::from_bytes(p.final_text.as_bytes()),
+                );
                 Ok(checkpoint)
             });
 
@@ -1418,9 +1424,12 @@ fn commit_prepared_patches(
     if let Some(err) = failure {
         let mut rollback_failures: Vec<String> = Vec::new();
         for id in applied.iter().rev() {
-            // 自动回滚本次刚写入的文件，无需冲突检查
-            if let Err(e) = checkpoints.restore(root, id, true) {
-                rollback_failures.push(format!("{id}: {e}"));
+            // 自动回滚本次刚写入的文件，无需冲突检查；回滚成功后清理快照避免残留
+            match checkpoints.restore(root, id, true) {
+                Ok(_) => {
+                    let _ = checkpoints.discard(id);
+                }
+                Err(e) => rollback_failures.push(format!("{id}: {e}")),
             }
         }
         let rolled_back = applied.len() - rollback_failures.len();
@@ -1524,8 +1533,15 @@ pub async fn files_write(ctx: &ToolContext, args: &Value) -> Result<ToolOutput, 
         .checkpoints
         .create(&root, &target, &rel, action)
         .map_err(|e| e.to_string())?;
-    atomic_write(&target, content.as_bytes()).map_err(|e| e.to_string())?;
-    record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
+    if let Err(e) = atomic_write(&target, content.as_bytes()) {
+        let _ = ctx.checkpoints.discard(&checkpoint.id);
+        return Err(e.to_string());
+    }
+    record_after_state_best_effort(
+        &ctx.checkpoints,
+        &checkpoint.id,
+        crate::checkpoint::AfterState::from_bytes(content.as_bytes()),
+    );
     ok(json!({
         "path": rel,
         "bytes_written": content.len(),
@@ -1546,18 +1562,25 @@ pub async fn files_delete(ctx: &ToolContext, args: &Value) -> Result<ToolOutput,
         .checkpoints
         .create(&root, &target, &rel, ChangeAction::Delete)
         .map_err(|e| e.to_string())?;
-    std::fs::remove_file(&target).map_err(|e| e.to_string())?;
-    record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
+    if let Err(e) = std::fs::remove_file(&target) {
+        let _ = ctx.checkpoints.discard(&checkpoint.id);
+        return Err(e.to_string());
+    }
+    record_after_state_best_effort(
+        &ctx.checkpoints,
+        &checkpoint.id,
+        crate::checkpoint::AfterState::Absent,
+    );
     ok(json!({"path": rel, "deleted": true, "checkpoint_id": checkpoint.id}))
 }
 
-/// 写入/删除后记录改完后的哈希；失败只记日志（该快照还原时退化为不做冲突检查）。
-pub(crate) fn record_after_best_effort(
+/// 写入/删除后记录改完后的状态；失败只记日志（该快照还原时退化为不做冲突检查）。
+pub(crate) fn record_after_state_best_effort(
     checkpoints: &crate::checkpoint::CheckpointStore,
     id: &str,
-    target: &Path,
+    state: crate::checkpoint::AfterState,
 ) {
-    if let Err(e) = checkpoints.record_after(id, target) {
+    if let Err(e) = checkpoints.record_after_state(id, state) {
         tracing::warn!("记录快照 {id} 改动后哈希失败: {e}");
     }
 }
@@ -1719,6 +1742,10 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("b.txt")).unwrap(),
             "original"
+        );
+        assert!(
+            store.list(Some(&root), 10).unwrap().is_empty(),
+            "写入失败与自动回滚后不应残留孤儿快照"
         );
     }
 

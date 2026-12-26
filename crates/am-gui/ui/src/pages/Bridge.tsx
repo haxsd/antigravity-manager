@@ -270,7 +270,11 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const [checkpoints, setCheckpoints] = useState<BridgeCheckpointSummary[]>([]);
   const [audit, setAudit] = useState<BridgeAuditEntry[]>([]);
   const [diff, setDiff] = useState<BridgeCheckpointDiff | null>(null);
-  const [restoreConflict, setRestoreConflict] = useState<{ id: string; message: string } | null>(null);
+  const [restoreConflict, setRestoreConflict] = useState<{
+    id: string;
+    message: string;
+    error?: string;
+  } | null>(null);
 
   const noticeTimer = useRef<number | null>(null);
 
@@ -516,12 +520,38 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
   const handleRestore = (id: string, force = false) =>
     run(`restore-${id}`, async () => {
+      if (force) {
+        setRestoreConflict((prev) => (prev ? { ...prev, error: undefined } : null));
+      }
       try {
         await api.bridgeRestoreCheckpoint(id, force);
       } catch (e) {
         const msg = String(e).replace(/^Error:\s*/, '');
         if (!force && msg.startsWith('restore conflict:')) {
-          setRestoreConflict({ id, message: msg.replace(/^restore conflict:\s*/, '') });
+          const raw = msg.slice('restore conflict:'.length).trim();
+          let message = raw;
+          try {
+            const parsed = JSON.parse(raw) as { path?: string; reason?: string };
+            const path = parsed.path ?? '';
+            const key =
+              parsed.reason === 'deleted'
+                ? 'bridge_restore_conflict_deleted'
+                : parsed.reason === 'recreated'
+                  ? 'bridge_restore_conflict_recreated'
+                  : 'bridge_restore_conflict_modified';
+            if (path) {
+              message = tUi(lang, key, { path });
+            }
+          } catch {
+            // 回退原始文本
+          }
+          setRestoreConflict({ id, message });
+          return;
+        }
+        if (force) {
+          setRestoreConflict((prev) =>
+            prev ? { ...prev, error: msg } : { id, message: '', error: msg }
+          );
           return;
         }
         throw e;
@@ -1417,9 +1447,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
 
             <div>
               <label className="mb-1 block text-[11px] text-slate-500 dark:text-zinc-500">
-                {isZh
-                  ? '额外允许的 OAuth 回调域名（逗号分隔；已默认放行 Gemini / Claude / ChatGPT 与本机回环，随下方「保存」生效）'
-                  : 'Extra allowed OAuth callback hosts (comma separated; Gemini / Claude / ChatGPT and loopback are allowed by default; saved with the button below)'}
+                {t('bridge_redirect_hosts_label')}
               </label>
               <input
                 value={redirectHosts}
@@ -1476,14 +1504,20 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           >
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
               <AlertTriangle className="h-4 w-4" />
-              {isZh ? '文件在 AI 改动后又被改过' : 'File changed after the AI edit'}
+              {t('bridge_restore_conflict_title')}
             </div>
             <p className="mt-2 break-all text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
               {restoreConflict.message}
             </p>
+            {restoreConflict.error && (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/25 bg-rose-500/[0.07] px-3 py-2 text-[11px] text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-words">{restoreConflict.error}</span>
+              </div>
+            )}
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setRestoreConflict(null)} className={ghostBtn}>
-                {isZh ? '取消' : 'Cancel'}
+                {t('bridge_restore_conflict_cancel')}
               </button>
               <button
                 onClick={() => void handleRestore(restoreConflict.id, true)}
@@ -1495,7 +1529,7 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                 ) : (
                   <RotateCcw className="h-3.5 w-3.5" />
                 )}
-                {isZh ? '强制还原' : 'Force restore'}
+                {t('bridge_restore_conflict_force')}
               </button>
             </div>
           </div>

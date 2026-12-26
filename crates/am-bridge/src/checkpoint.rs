@@ -43,6 +43,13 @@ pub enum AfterState {
 }
 
 impl AfterState {
+    /// 直接从内存字节计算 SHA-256，避免写入后再重读大文件。
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        AfterState::Present {
+            sha256: hex::encode(Sha256::digest(bytes)),
+        }
+    }
+
     fn sha256(&self) -> Option<String> {
         match self {
             AfterState::Present { sha256 } => Some(sha256.clone()),
@@ -51,20 +58,26 @@ impl AfterState {
     }
 }
 
-/// 读取目标路径当前状态（文件存在则计算 SHA-256）。
+/// 读取目标路径当前状态（使用 `symlink_metadata`，避免漏检删后新建的悬空符号链接）。
 fn current_state(path: &Path) -> Result<AfterState, BridgeError> {
-    if path.is_file() {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AfterState::Absent),
+        Err(e) => return Err(e.into()),
+    };
+    let is_regular_file = if meta.file_type().is_symlink() {
+        path.is_file()
+    } else {
+        meta.is_file()
+    };
+    if is_regular_file {
         let bytes = std::fs::read(path)?;
-        Ok(AfterState::Present {
-            sha256: hex::encode(Sha256::digest(&bytes)),
-        })
-    } else if path.exists() {
-        // 被替换成目录等非文件：视为与记录不一致
+        Ok(AfterState::from_bytes(&bytes))
+    } else {
+        // 被替换成目录或悬空符号链接等非文件：视为与记录不一致
         Ok(AfterState::Present {
             sha256: "not-a-file".into(),
         })
-    } else {
-        Ok(AfterState::Absent)
     }
 }
 
@@ -214,23 +227,42 @@ impl CheckpointStore {
             created_at: chrono::Utc::now().timestamp(),
             after_state: None,
         };
-        std::fs::write(
-            self.dir.join(format!("{id}.meta.json")),
-            serde_json::to_vec_pretty(&meta)?,
+        atomic_write(
+            &self.dir.join(format!("{id}.meta.json")),
+            &serde_json::to_vec_pretty(&meta)?,
         )?;
         self.prune_locked()?;
         Ok(meta)
     }
 
-    /// 写入/删除完成后调用：记录目标文件改完后的状态（SHA-256 或已不存在）。
-    pub fn record_after(&self, id: &str, target: &Path) -> Result<(), BridgeError> {
+    /// 写入/删除完成后调用：直接写入已知的改动后状态（原子覆写元数据）。
+    pub fn record_after_state(&self, id: &str, state: AfterState) -> Result<(), BridgeError> {
         let _guard = self.lock();
         let mut meta = self.load_meta(id)?;
-        meta.after_state = Some(current_state(target)?);
-        std::fs::write(
-            self.dir.join(format!("{id}.meta.json")),
-            serde_json::to_vec_pretty(&meta)?,
+        meta.after_state = Some(state);
+        atomic_write(
+            &self.dir.join(format!("{id}.meta.json")),
+            &serde_json::to_vec_pretty(&meta)?,
         )?;
+        Ok(())
+    }
+
+    /// 写入/删除完成后调用：读取目标文件并记录改完后的状态（SHA-256 或已不存在）。
+    pub fn record_after(&self, id: &str, target: &Path) -> Result<(), BridgeError> {
+        self.record_after_state(id, current_state(target)?)
+    }
+
+    /// 清理孤儿快照（如写入/删除失败或自动回滚完成后）。
+    pub fn discard(&self, id: &str) -> Result<(), BridgeError> {
+        validate_checkpoint_id(id)?;
+        let _guard = self.lock();
+        for suffix in [".meta.json", ".bak"] {
+            match std::fs::remove_file(self.dir.join(format!("{id}{suffix}"))) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
 
@@ -409,7 +441,7 @@ impl CheckpointStore {
                 std::fs::create_dir_all(parent)?;
             }
             atomic_write(&target, &bytes)?;
-        } else if target.exists() {
+        } else if target.exists() || std::fs::symlink_metadata(&target).is_ok() {
             std::fs::remove_file(&target)?;
         }
         Ok(meta)
@@ -784,5 +816,84 @@ mod tests {
         assert_eq!(store.list(Some(&ws1), 10).unwrap().len(), 1);
         store.restore(&ws1, &meta.id, false).unwrap();
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "v1");
+    }
+
+    #[test]
+    fn discard_removes_checkpoint_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, work, _file, meta) = setup_modified(dir.path());
+        assert_eq!(store.list(Some(&work), 10).unwrap().len(), 1);
+        store.discard(&meta.id).unwrap();
+        assert!(store.list(Some(&work), 10).unwrap().is_empty());
+        assert!(!store.dir().join(format!("{}.meta.json", meta.id)).exists());
+        assert!(!store.dir().join(format!("{}.bak", meta.id)).exists());
+        // 幂等清理不存在的快照不报错
+        store.discard(&meta.id).unwrap();
+    }
+
+    #[test]
+    fn record_after_state_works_without_reread() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("mem.txt");
+        std::fs::write(&file, "v1").unwrap();
+        let meta = store
+            .create(&work, &file, "mem.txt", ChangeAction::Modify)
+            .unwrap();
+        std::fs::write(&file, "v2").unwrap();
+        store
+            .record_after_state(&meta.id, AfterState::from_bytes(b"v2"))
+            .unwrap();
+        store.restore(&work, &meta.id, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
+    }
+
+    #[test]
+    fn restore_blocks_when_deleted_file_replaced_by_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("x.txt");
+        std::fs::write(&file, "keep").unwrap();
+        let meta = store
+            .create(&work, &file, "x.txt", ChangeAction::Delete)
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        store
+            .record_after_state(&meta.id, AfterState::Absent)
+            .unwrap();
+        std::fs::create_dir(&file).unwrap();
+        match store.restore(&work, &meta.id, false) {
+            Err(BridgeError::RestoreConflict(c)) => assert_eq!(c.reason, ConflictReason::Recreated),
+            other => panic!("expected recreated conflict, got {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_blocks_dangling_symlink_and_force_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CheckpointStore::open(dir.path()).unwrap();
+        let work = dir.path().join("ws");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("new.txt");
+        let meta = store
+            .create(&work, &file, "new.txt", ChangeAction::Create)
+            .unwrap();
+        std::fs::write(&file, "ai").unwrap();
+        store
+            .record_after_state(&meta.id, AfterState::from_bytes(b"ai"))
+            .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(work.join("missing-target"), &file).unwrap();
+        match store.restore(&work, &meta.id, false) {
+            Err(BridgeError::RestoreConflict(c)) => assert_eq!(c.reason, ConflictReason::Modified),
+            other => panic!("expected modified conflict for dangling symlink, got {other:?}"),
+        }
+        store.restore(&work, &meta.id, true).unwrap();
+        assert!(std::fs::symlink_metadata(&file).is_err());
     }
 }

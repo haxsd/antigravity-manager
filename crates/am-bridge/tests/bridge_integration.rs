@@ -340,6 +340,36 @@ async fn restore_refuses_to_overwrite_manual_edits_unless_forced() {
 }
 
 #[tokio::test]
+async fn failed_write_and_delete_leave_no_orphan_checkpoints() {
+    let fx = setup("standard");
+    let ctx = ctx_of(&fx.manager);
+    let before = fx.manager.list_checkpoints(50).unwrap().len();
+
+    // 目标是已存在目录 → files_write 写入失败，不得残留快照
+    std::fs::create_dir_all(fx.workspace.join("as_dir")).unwrap();
+    assert!(call_tool(
+        &ctx,
+        "files_write",
+        &json!({"path": "as_dir", "content": "nope"}),
+    )
+    .await
+    .is_err());
+
+    // 目标不存在 → files_delete 失败，不得残留快照
+    assert!(
+        call_tool(&ctx, "files_delete", &json!({"path": "missing.txt"}))
+            .await
+            .is_err()
+    );
+
+    assert_eq!(
+        fx.manager.list_checkpoints(50).unwrap().len(),
+        before,
+        "失败的写/删操作不应留下孤儿快照"
+    );
+}
+
+#[tokio::test]
 async fn shell_exec_gated_by_profile() {
     let standard = setup("standard");
     let ctx = ctx_of(&standard.manager);
@@ -783,6 +813,81 @@ async fn oauth_register_validates_inputs_and_rate_limits() {
             .status();
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS, "超过 20 次/分钟应限流");
+}
+
+#[tokio::test]
+async fn oauth_authorize_rechecks_redirect_allowlist_for_existing_clients() {
+    let fx = setup("standard");
+    let redirect_uri = "https://mcp.partner.dev/cb";
+
+    // 先在白名单内注册客户端（模拟旧版升级前已注册的客户端）
+    let mut cfg = fx.manager.config();
+    cfg.allowed_redirect_hosts = vec!["mcp.partner.dev".to_string()];
+    fx.manager.set_config(cfg);
+
+    let state = ApiState::new(fx.manager.clone());
+    let reg = am_bridge::build_router(state.clone())
+        .oneshot(
+            req(Method::POST, "/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"client_name": "legacy", "redirect_uris": [redirect_uri]}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg.status(), StatusCode::CREATED);
+    let client_id = body_json(reg).await["client_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 移除白名单域名
+    let mut cfg = fx.manager.config();
+    cfg.allowed_redirect_hosts = Vec::new();
+    fx.manager.set_config(cfg);
+
+    let verifier = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJK";
+    let challenge = b64url(&sha256_raw(verifier));
+
+    // GET /oauth/authorize 必须拒绝
+    let get_resp = am_bridge::build_router(state.clone())
+        .oneshot(
+            req(
+                Method::GET,
+                &format!(
+                    "/oauth/authorize?client_id={client_id}&redirect_uri={redirect_uri}\
+                     &code_challenge={challenge}&code_challenge_method=S256"
+                ),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::BAD_REQUEST);
+
+    // POST /oauth/authorize 即便带合法配对码也必须拒绝，且不得创建 grant
+    let pairing = fx.manager.generate_pairing_code().unwrap();
+    let post_resp = am_bridge::build_router(state)
+        .oneshot(
+            req(Method::POST, "/oauth/authorize")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "client_id={client_id}&redirect_uri={redirect_uri}&code_challenge={challenge}\
+                     &code_challenge_method=S256&code={}&state=st",
+                    pairing.code
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        fx.manager.list_grants().unwrap().is_empty(),
+        "被白名单拒绝的授权请求不得创建 grant"
+    );
 }
 
 #[tokio::test]

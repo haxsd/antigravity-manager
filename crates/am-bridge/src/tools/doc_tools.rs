@@ -1353,14 +1353,17 @@ pub async fn files_patch_docx(ctx: &ToolContext, args: &Value) -> Result<ToolOut
         .map_err(|e| e.to_string())?;
     let path_for_read = target.clone();
     let ops_count = ops.len();
-    let (repacked, replacements) =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, usize), String> {
+    let (repacked, replacements, after_state) = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<u8>, usize, crate::checkpoint::AfterState), String> {
             let _p = permit;
             let orig = std::fs::read(&path_for_read).map_err(|e| format!("读取失败: {e}"))?;
-            patch_docx_bytes(&orig, &ops)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+            let (repacked, replacements) = patch_docx_bytes(&orig, &ops)?;
+            let after_state = crate::checkpoint::AfterState::from_bytes(&repacked);
+            Ok((repacked, replacements, after_state))
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())??;
 
     // 预检与重打包全部成功后再建快照并原子写盘，确保失败零副作用
     let checkpoint = ctx
@@ -1368,10 +1371,13 @@ pub async fn files_patch_docx(ctx: &ToolContext, args: &Value) -> Result<ToolOut
         .create(&root, &target, &rel, ChangeAction::Modify)
         .map_err(|e| e.to_string())?;
     let new_size = repacked.len();
-    atomic_write(&target, &repacked).map_err(|e| {
-        format!("写入 .docx 失败（文件可能正被 Word / WPS 打开占用，请先关闭后重试）: {e}")
-    })?;
-    super::fs_tools::record_after_best_effort(&ctx.checkpoints, &checkpoint.id, &target);
+    if let Err(e) = atomic_write(&target, &repacked) {
+        let _ = ctx.checkpoints.discard(&checkpoint.id);
+        return Err(format!(
+            "写入 .docx 失败（文件可能正被 Word / WPS 打开占用，请先关闭后重试）: {e}"
+        ));
+    }
+    super::fs_tools::record_after_state_best_effort(&ctx.checkpoints, &checkpoint.id, after_state);
 
     ok(json!({
         "path": rel,

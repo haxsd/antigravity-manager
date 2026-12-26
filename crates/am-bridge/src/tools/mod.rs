@@ -92,14 +92,19 @@ pub fn is_known_tool(name: &str) -> bool {
     )
 }
 
-/// 未知工具报错，附上当前档位下编辑距离最近的可用工具名（差距过大则不提示）。
+/// 未知工具报错，附上当前档位下编辑距离最近的可用工具名（差距过大或输入过长则不提示）。
 fn unknown_tool_message(name: &str, profile: SecurityProfile) -> String {
+    let char_len = name.chars().count();
+    if char_len == 0 || char_len > 48 {
+        return format!("未知工具: {name}");
+    }
+    let needle = name.to_ascii_lowercase();
     let closest = tool_definitions(profile)
         .iter()
         .filter_map(|d| d.get("name").and_then(|v| v.as_str()).map(str::to_string))
-        .map(|candidate| (edit_distance(name, &candidate), candidate))
+        .map(|candidate| (edit_distance(&needle, &candidate), candidate))
         .min_by_key(|(dist, _)| *dist)
-        .filter(|(dist, _)| *dist <= (name.chars().count() / 3).max(3));
+        .filter(|(dist, _)| *dist <= (char_len / 3).max(3));
     match closest {
         Some((_, candidate)) => format!("未知工具: {name}，你是不是想调用 {candidate}？"),
         None => format!("未知工具: {name}"),
@@ -229,12 +234,19 @@ mod tests {
     fn unknown_tool_suggests_closest_name() {
         let msg = unknown_tool_message("file_read", SecurityProfile::Standard);
         assert!(msg.contains("files_read"), "{msg}");
+        let upper = unknown_tool_message("FILES_READ", SecurityProfile::Standard);
+        assert!(upper.contains("files_read"), "{upper}");
         // power 专属工具不在 readonly 档位的提示范围内
         let msg = unknown_tool_message("shell_exe", SecurityProfile::ReadOnly);
         assert!(!msg.contains("shell_exec"), "{msg}");
         assert_eq!(
             unknown_tool_message("totally_unrelated_xyz", SecurityProfile::Power),
             "未知工具: totally_unrelated_xyz"
+        );
+        let long_name = "x".repeat(200);
+        assert_eq!(
+            unknown_tool_message(&long_name, SecurityProfile::Power),
+            format!("未知工具: {long_name}")
         );
     }
 }

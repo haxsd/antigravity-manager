@@ -1163,13 +1163,15 @@ impl BridgeManager {
     /// 持锁版本：调用方必须已持有 `op_lock`。
     async fn update_config_locked(
         &self,
-        new_cfg: BridgeConfig,
+        mut new_cfg: BridgeConfig,
     ) -> Result<BridgeStatus, BridgeError> {
         if let Some(raw) = new_cfg.workspace_root.as_deref() {
             if !raw.trim().is_empty() {
                 crate::security::validate_workspace_root(raw)?;
             }
         }
+        new_cfg.allowed_redirect_hosts =
+            crate::oauth::validate_and_normalize_extra_hosts(&new_cfg.allowed_redirect_hosts)?;
         let old = self.config();
         let was_running = self.is_running();
         let port_changed = old.port != new_cfg.port;
@@ -1227,11 +1229,12 @@ impl BridgeManager {
         let old = self.config();
         let was_running = self.is_running();
         let status = self
-            .update_config_locked(new_cfg.clone())
+            .update_config_locked(new_cfg)
             .await
             .map_err(|e| e.to_string())?;
 
-        if let Err(err) = persist(&new_cfg) {
+        let applied = self.config();
+        if let Err(err) = persist(&applied) {
             // 回滚运行时状态与内存配置
             *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = old.clone();
             let now_running = self.is_running();
@@ -1565,6 +1568,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status.config_version, before + 1);
+    }
+
+    #[tokio::test]
+    async fn update_config_validates_and_normalizes_extra_redirect_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = BridgeManager::with_base_dir(dir.path().to_path_buf()).unwrap();
+
+        let bad_cfg = BridgeConfig {
+            allowed_redirect_hosts: vec!["*.wild.example.com".to_string()],
+            ..Default::default()
+        };
+        let err = mgr.update_config(bad_cfg).await.unwrap_err();
+        assert!(err.to_string().contains("额外回调域名格式无效"), "{err}");
+        assert!(mgr.config().allowed_redirect_hosts.is_empty());
+
+        let good_cfg = BridgeConfig {
+            allowed_redirect_hosts: vec![
+                " MCP.Example.COM ".to_string(),
+                "https://partner.dev/".to_string(),
+                "mcp.example.com".to_string(),
+            ],
+            ..Default::default()
+        };
+        let mut persisted = Vec::new();
+        mgr.update_config_with_persist::<_, String>(good_cfg, |c| {
+            persisted = c.allowed_redirect_hosts.clone();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let expected = vec!["mcp.example.com".to_string(), "partner.dev".to_string()];
+        assert_eq!(persisted, expected);
+        assert_eq!(mgr.config().allowed_redirect_hosts, expected);
     }
 
     fn probe_res(

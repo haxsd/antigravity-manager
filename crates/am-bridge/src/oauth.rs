@@ -238,28 +238,67 @@ pub const DEFAULT_REDIRECT_HOSTS: &[&str] = &[
 const LOOPBACK_HOSTS: &[&str] = &["localhost", "127.0.0.1", "[::1]"];
 
 /// 把用户填写的额外域名规整为小写主机名；容忍 `https://` 前缀与末尾 `/`，
-/// 含路径、端口、通配符、用户信息或空白的条目视为无效并忽略。
-fn normalize_extra_host(raw: &str) -> Option<String> {
+/// 校验为合法 DNS 主机名（含路径、端口、通配符、用户信息、空白或非法标签返回 `None`）。
+pub fn normalize_extra_host(raw: &str) -> Option<String> {
     let lower = raw.trim().to_ascii_lowercase();
     let host = lower
         .strip_prefix("https://")
         .unwrap_or(&lower)
         .trim_end_matches('/');
-    let valid = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
+        return None;
+    }
+    if host.contains("..") {
+        return None;
+    }
+    let valid = host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
     valid.then(|| host.to_string())
+}
+
+/// 校验并规整用户配置的额外回调域名：忽略纯空白项，遇非法项直接报错，保序去重。
+pub fn validate_and_normalize_extra_hosts(raw: &[String]) -> Result<Vec<String>, BridgeError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(host) = normalize_extra_host(trimmed) else {
+            return Err(BridgeError::Invalid(format!(
+                "额外回调域名格式无效: {trimmed}（仅支持纯主机名，如 mcp.example.com，不支持路径、端口、http:// 或通配符）"
+            )));
+        };
+        if seen.insert(host.clone()) {
+            out.push(host);
+        }
+    }
+    Ok(out)
 }
 
 /// 回调地址白名单：
 /// - 本机回环（localhost / 127.0.0.1 / [::1]）允许 http 与 https，端口任意；
 /// - 其余只允许 https，且主机必须精确命中 [`DEFAULT_REDIRECT_HOSTS`] 或用户配置的额外域名；
-/// - 带用户信息（`user@host`）的地址一律拒绝，防止伪装。
+/// - 拒绝控制字符、反斜杠、fragment（`#...`）与用户信息（`user@host`），防止解析分歧与伪装。
 fn is_allowed_redirect_uri(uri: &str, extra_hosts: &[String]) -> bool {
-    let Ok(url) = reqwest::Url::parse(uri.trim()) else {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_control() || b == b'\\') {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
         return false;
     };
+    if url.fragment().is_some() {
+        return false;
+    }
     if !url.username().is_empty() || url.password().is_some() {
         return false;
     }
@@ -281,10 +320,9 @@ fn is_allowed_redirect_uri(uri: &str, extra_hosts: &[String]) -> bool {
 }
 
 fn redirect_host_of(uri: &str) -> String {
-    uri.split("://")
-        .nth(1)
-        .and_then(|rest| rest.split('/').next())
-        .map(|h| h.split(':').next().unwrap_or(h).to_string())
+    reqwest::Url::parse(uri.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_else(|| uri.to_string())
 }
 
@@ -336,10 +374,13 @@ async fn authorize_page(
     }
 
     let cfg = state.manager.config();
-    let actions = match crate::security::SecurityProfile::parse(&cfg.security_profile) {
+    let profile = crate::security::SecurityProfile::parse(&cfg.security_profile);
+    let actions = match profile {
         crate::security::SecurityProfile::ReadOnly => "读取、搜索、列出与大纲（只读，无终端）",
         crate::security::SecurityProfile::Standard => "读取、搜索、改写文件与文档解析（无终端）",
-        crate::security::SecurityProfile::Power => "读取、搜索、改写文件、文档解析与受限终端",
+        crate::security::SecurityProfile::Power => {
+            "读取、搜索、改写文件、文档解析与终端命令（无命令白名单）"
+        }
     };
     let workspace = cfg
         .workspace_root
@@ -389,10 +430,17 @@ async fn authorize_page(
     })
     .collect::<String>();
 
-    let bullets = format!(
-        "<li>允许的操作：{}</li><li>仅能访问上方工作区目录</li><li>拒绝任意 shell 与桌面控制（除非显式开启全能模式）</li>",
-        html_escape(actions)
-    );
+    let bullets = if profile.allows_shell() {
+        format!(
+            "<li>允许的操作：{}</li><li>文件工具限定在上方工作区目录；终端命令以当前用户身份运行，无命令白名单且理论上可访问工作区外文件</li><li>拒绝桌面控制；随时可在桌面端切换回标准模式或吊销授权</li>",
+            html_escape(actions)
+        )
+    } else {
+        format!(
+            "<li>允许的操作：{}</li><li>仅能访问上方工作区目录</li><li>无终端与桌面控制权限</li>",
+            html_escape(actions)
+        )
+    };
 
     let page = format!(
         r#"<!doctype html>
@@ -839,6 +887,10 @@ mod tests {
             "https://claude.ai.evil.com/cb",
             "https://sub.claude.ai/cb",
             "https://claude.ai@evil.com/cb",
+            "https://claude.ai\\@evil.com/cb",
+            "https://cla\tude.ai/cb",
+            "https://claude.ai/\r\nfoo",
+            "https://claude.ai/cb#frag",
             "https://user:pass@claude.ai/cb",
             "http://claude.ai/api/mcp/auth_callback",
             "http://evil.com/cb",
@@ -874,6 +926,35 @@ mod tests {
     }
 
     #[test]
+    fn validate_extra_hosts_normalizes_and_rejects_invalid() {
+        let valid = vec![
+            " Example.COM ".to_string(),
+            "https://mcp.partner.dev/".to_string(),
+            "example.com".to_string(),
+            "   ".to_string(),
+        ];
+        assert_eq!(
+            validate_and_normalize_extra_hosts(&valid).unwrap(),
+            vec!["example.com".to_string(), "mcp.partner.dev".to_string()]
+        );
+        for bad in [
+            "mcp.example.com/callback",
+            "mcp.example.com:8443",
+            "*.example.com",
+            "http://mcp.example.com",
+            ".",
+            "a..b.com",
+            "-bad.example.com",
+            "bad-.example.com",
+        ] {
+            assert!(
+                validate_and_normalize_extra_hosts(&[bad.to_string()]).is_err(),
+                "{bad} should be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn urlencode_escapes_reserved() {
         assert_eq!(urlencode("a b&c=d/e"), "a%20b%26c%3Dd%2Fe");
         assert_eq!(urlencode("safe-._~ABC123"), "safe-._~ABC123");
@@ -886,6 +967,7 @@ mod tests {
             "oauth-redirect.googleusercontent.com"
         );
         assert_eq!(redirect_host_of("https://x.test:8443/cb"), "x.test");
+        assert_eq!(redirect_host_of("http://[::1]:8080/cb"), "[::1]");
     }
 
     #[test]

@@ -123,7 +123,7 @@ Same flow: **Settings → Connectors / Custom MCP** → address → pairing code
 | Snapshots | `checkpoints_manage` | ❌ | ✅ | ✅ | List / inspect / restore snapshots |
 | Run command | `shell_exec` | ❌ | ❌ | ✅ | Terminal command (working directory confined to the workspace; no command allowlist) |
 
-> **What `shell_exec` actually enforces**: the working directory must be inside the workspace; a 30 s default / 120 s max timeout that kills the whole process tree; pure `sleep`/wait commands are refused; output over 16 KB is truncated and secrets are redacted. There is **no command allowlist** — commands run as your user and can in principle reach files outside the workspace — and `allow_network` is a reserved field that **does not block network access yet**. Only enable Full development when you trust the AI and the authorised client.
+> **What `shell_exec` actually enforces**: the working directory must be inside the workspace; a 30 s default / 120 s max timeout (kills the whole process tree on Windows; sends `SIGKILL` to the shell main process only on macOS/Linux); pure `sleep`/wait commands are refused; output over 16 KB is truncated and secrets are redacted. There is **no command allowlist** — commands run as your user and can in principle reach files outside the workspace — and `allow_network` is a reserved field that **does not block network access yet**. Only enable Full development when you trust the AI and the authorised client.
 
 Tool totals: **8 / 13 / 14**.
 

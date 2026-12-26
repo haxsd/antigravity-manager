@@ -201,5 +201,11 @@ pub fn bridge_restore_checkpoint(
 ) -> CmdResult<BridgeCheckpointSummary> {
     state
         .restore_checkpoint(&id, force.unwrap_or(false))
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            am_bridge::BridgeError::RestoreConflict(c) => format!(
+                "restore conflict:{}",
+                serde_json::to_string(&*c).unwrap_or_else(|_| c.to_string())
+            ),
+            other => other.to_string(),
+        })
 }
