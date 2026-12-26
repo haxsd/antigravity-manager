@@ -5,6 +5,24 @@
 
 ---
 
+## v1.6.4 (2026-12-26)
+
+### 中文
+
+**远程桥接 Funnel 授权链接流式托管与零孤儿进程回收，首次使用单主路径引导重构**
+
+- **Funnel 授权等待与零孤儿进程回收**：`tailscale funnel --bg` 改为按块流式读取，立即捕获浏览器授权链接（支持无换行输出兜底与 ANSI 转义/标点清洗）；所有一次性命令强制 `kill_on_drop(true)`，超时或取消时显式 `kill().await` / `wait().await` 并中止读取任务，从根源消除超时后残留多个 `tailscale.exe` 的问题；新增受管待批准会话（同端口幂等复用、5 分钟超时自动回收、授权通过后自动探测并完成启用），并在停止服务、取消等待、关闭 Funnel 或切换隧道时全链路回收子进程；修复 `detect_tailscale` 在找到可执行文件但 `status` 失败时返回错误导致界面保留旧「未安装」状态的问题，补充 Windows 多目录 Tailscale 探测路径。
+- **首次使用单主路径引导与状态同步**：桥接页按本机环境默认只展示一条推荐主路径（未安装/未运行 Tailscale 主推 Cloudflare 零配置临时隧道，已运行主推 Tailscale Funnel），备选通道与两行成本对比收纳在折叠切换中；点击 Funnel 后自动打开浏览器授权页并展示「等待你在浏览器批准」卡片（重新打开 / 复制链接 / 取消等待），以 2 秒轮询自动继续并无需刷新；默认保持「标准读写」，切换「全能开发」弹出无命令白名单风险确认弹窗；状态栏与第 2 步明确区分「仅本机运行」「公网链路已通，等待网页端授权」「已连接」，网页端批准配对码后自动同步授权列表并收起配对码；第 3 步内嵌 Gemini / Claude 入口指引、快捷地址复制与只读验证示例提示词，同步补齐中/英/日/俄 4 语言包。
+- **文档推荐口径统一**：更新 `README.md`、`README_EN.md`、`docs/BRIDGE_GUIDE_ZH.md` 与 `docs/BRIDGE_GUIDE.md`，统一「方案 A Cloudflare 零配置临时隧道（首次免注册、重启换域名）+ 方案 B Tailscale Funnel（长期固定域名、自动等待浏览器批准）」对比表与操作步骤，并补充「公网链路已通 / 等待网页端授权 / 已连接」及 Funnel 等待批准的常见问题说明。
+
+### English
+
+**Streaming Tailscale Funnel Authorization with Zero-Orphan Cleanup and Single-Primary-Path Onboarding Redesign**
+
+- **Streaming Funnel Approval & Zero-Orphan Process Cleanup**: switched `tailscale funnel --bg` to chunked streaming reads so the browser activation URL is captured immediately (with no-newline deadline fallback plus ANSI and trailing-punctuation cleanup); enforced `kill_on_drop(true)` with explicit `kill().await` / `wait().await` and reader task aborts on timeout or cancellation, eliminating accumulated orphan `tailscale.exe` processes; added a managed pending-approval session (idempotent reuse per port, 5-minute timeout cleanup, automatic activation re-check after approval) cleaned up on stop, cancel, disable, and tunnel switch; fixed `detect_tailscale` returning an error when the binary exists but `status` fails (which left the UI stuck showing not-installed) and expanded Windows Tailscale binary lookup paths.
+- **Single Primary Path Onboarding & Automatic State Sync**: the Bridge page now shows one primary recommended tunnel path by default (Cloudflare zero-config Quick Tunnel when Tailscale is absent/not running; Tailscale Funnel when running), with the alternative and a two-line cost comparison tucked behind a collapsed toggle; enabling Funnel auto-opens the browser approval page, displays an awaiting-approval card (reopen / copy link / cancel waiting), and auto-continues via 2-second polling without refresh; Standard read-write remains the default while selecting Full development opens an explicit risk-confirmation modal for un-allowlisted terminal commands; clearly separates Local only / Public tunnel ready — waiting for web client / Connected across header and step 2, auto-syncs grants after pairing approval, and embeds Gemini / Claude setup paths, quick endpoint copy, and a read-only verification prompt in step 3 (with all zh/en/ja/ru locale packs updated).
+- **Documentation Alignment**: aligned `README.md`, `README_EN.md`, `docs/BRIDGE_GUIDE_ZH.md`, and `docs/BRIDGE_GUIDE.md` around Option A Cloudflare Quick Tunnel (first-time, no signup, domain changes on restart/reconnect) plus Option B Tailscale Funnel (stable domain, auto-waits for browser approval), updated step guides, and added troubleshooting entries for public-ready vs. connected and pending Funnel approval.
+
 ## v1.6.3 (2026-12-26)
 
 ### 中文
