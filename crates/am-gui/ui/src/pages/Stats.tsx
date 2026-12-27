@@ -1,5 +1,6 @@
 import { tUi } from "../i18n/ui";
 import { api, isTauri, type LocalUsageReport, type OpsAnalyticsReport } from "../api";
+import type { PageNavIntent } from '../utils/uxHelpers';
 import { LocalUsagePanel } from '../components/stats/LocalUsagePanel';
 import { resolveLocalUsageRange, type TimeRange } from '../components/stats/localUsageRange';
 import { OpsAnalyticsView } from '../components/stats/OpsAnalyticsView';
@@ -28,6 +29,7 @@ import {
 
 interface StatsProps {
   lang: string;
+  navIntent?: PageNavIntent | null;
 }
 
 type StatsView = 'overview' | 'ops' | 'model' | 'project' | 'ledger';
@@ -480,7 +482,7 @@ const InteractiveSpectrumChart: React.FC<{
   );
 };
 
-export const Stats: React.FC<StatsProps> = ({ lang }) => {
+export const Stats: React.FC<StatsProps> = ({ lang, navIntent }) => {
   const todayStr = useMemo(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -501,8 +503,9 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
 
   // 统计聚合与筛选状态
   const [selectedProjectName, setSelectedProjectName] = useState<string>('__ALL__');
-  const [overviewRightTab, setOverviewRightTab] = useState<'tools' | 'context' | 'alerts'>('tools');
-  const [spectrumFocus, setSpectrumFocus] = useState<'tok' | 'tps' | 'ttft' | 'cache' | null>(null);
+  const [overviewRightTab, setOverviewRightTab] = useState<'tools' | 'context' | 'alerts'>('alerts');
+  const rightTabTouchedRef = useRef(false);
+  const [spectrumFocus, setSpectrumFocus] = useState<'tok' | 'tps' | 'ttft' | 'cache'>('tok');
   const [spectrumZoom, setSpectrumZoom] = useState<'active' | '24h'>('active');
   const [selectedModelFilter, setSelectedModelFilter] = useState<string>('__ALL__');
   const [ledgerCacheFilter, setLedgerCacheFilter] = useState<'all' | 'miss'>('all');
@@ -515,6 +518,13 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<RequestRecord | null>(null);
+
+  useEffect(() => {
+    if (!navIntent || navIntent.tab !== 'stats') return;
+    if (navIntent.statsView) {
+      setActiveView(navIntent.statsView);
+    }
+  }, [navIntent]);
 
   useEffect(() => {
     if (!datePickerOpen && !selectedRecord) return;
@@ -923,7 +933,32 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
     };
   };
 
-  // 过滤会话流水
+  // 预计算大盘异常/上下文，供右侧卡片排序与自动默认 Tab 使用
+  const overviewAlertInfo = useMemo(() => {
+    const alertRecords = reportData.recentTraffic.filter((r) => {
+      const totalIn = r.inputTokens + r.cachedTokens;
+      const cPct = totalIn > 0 ? (r.cachedTokens / totalIn) * 100 : 100;
+      const midSessionCacheDrop = totalIn >= 30_000 && cPct < 30;
+      const severeSlowOutput = r.outputTokens >= 200 && r.tokensPerSecond > 0 && r.tokensPerSecond < 12;
+      return midSessionCacheDrop || severeSlowOutput;
+    });
+    const apiErrors = reportData.apiErrors ?? [];
+    const sessionContexts = reportData.sessionContexts ?? [];
+    const totalAlertCount = apiErrors.length + alertRecords.length;
+    return { alertRecords, apiErrors, sessionContexts, totalAlertCount };
+  }, [reportData.recentTraffic, reportData.apiErrors, reportData.sessionContexts]);
+
+  useEffect(() => {
+    if (rightTabTouchedRef.current || isLoading) return;
+    if (overviewAlertInfo.totalAlertCount > 0) {
+      setOverviewRightTab('alerts');
+    } else if (overviewAlertInfo.sessionContexts.length > 0) {
+      setOverviewRightTab('context');
+    } else {
+      setOverviewRightTab('tools');
+    }
+  }, [isLoading, overviewAlertInfo.totalAlertCount, overviewAlertInfo.sessionContexts.length]);
+
   const filteredRecords = useMemo(() => {
     return reportData.recentTraffic.filter((r) => {
       if (workspaceFilter !== 'all' && r.workspace !== workspaceFilter) return false;
@@ -1249,16 +1284,7 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
             : 0;
         const displayGlobalTps = (reportData.avgSpeedTps ?? 0) > 0 ? (reportData.avgSpeedTps ?? 0) : globalPerf.avgTps;
         const displayGlobalPeakTps = Math.max(reportData.peakSpeedTps ?? 0, globalPerf.peakTps);
-        const alertRecords = reportData.recentTraffic.filter((r) => {
-          const totalIn = r.inputTokens + r.cachedTokens;
-          const cPct = totalIn > 0 ? (r.cachedTokens / totalIn) * 100 : 100;
-          const midSessionCacheDrop = totalIn >= 30_000 && cPct < 30;
-          const severeSlowOutput = r.outputTokens >= 200 && r.tokensPerSecond > 0 && r.tokensPerSecond < 12;
-          return midSessionCacheDrop || severeSlowOutput;
-        });
-        const apiErrors = reportData.apiErrors ?? [];
-        const sessionContexts = reportData.sessionContexts ?? [];
-        const totalAlertCount = apiErrors.length + alertRecords.length;
+        const { alertRecords, apiErrors, sessionContexts, totalAlertCount } = overviewAlertInfo;
         const turnsPerPrompt =
           (reportData.userPromptCount ?? 0) > 0 && reportData.totalRequests > 0
             ? reportData.totalRequests / (reportData.userPromptCount ?? 1)
@@ -1270,6 +1296,46 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
         const tb = reportData.timeBreakdown;
         const tbTotalMs = (tb?.ttftMs ?? 0) + (tb?.streamingMs ?? 0) + (tb?.toolExecMs ?? 0);
 
+        const hasNoData =
+          !isLoading && !statsError && reportData.totalRequests === 0 && reportData.totalTokens === 0;
+        if (hasNoData) {
+          return (
+            <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-10 shadow-xs flex flex-col items-center justify-center text-center gap-3 animate-in fade-in-30 duration-200">
+              <div className="w-11 h-11 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <Activity className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                  {tUi(lang, 'stats_empty_title')}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                  {tUi(lang, 'stats_empty_desc')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {timeRange !== '7days' && (
+                  <button
+                    type="button"
+                    onClick={() => setTimeRange('7days')}
+                    className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    {tUi(lang, 'stats_switch_7d')}
+                  </button>
+                )}
+                {timeRange !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setTimeRange('all')}
+                    className="px-3.5 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-gray-800 dark:text-zinc-100 text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    {tUi(lang, 'stats_switch_all')}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div className="flex flex-col gap-3 animate-in fade-in-30 duration-200">
             {/* 第一层：4 列核心 KPI */}
@@ -1279,7 +1345,7 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                   <span>{tUi(lang, 'stats_kpi_total_tokens')}</span>
                   <Sparkles className="w-3.5 h-3.5 text-slate-400/80 dark:text-zinc-500" />
                 </div>
-                <div className="my-1.5 flex items-baseline gap-1.5">
+                <div className="my-1.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 pr-0.5">
                   <span className="text-2xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-zinc-50">
                     {fmtTok(reportData.totalTokens)}
                   </span>
@@ -1289,7 +1355,7 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                   {(reportData.totalEstimatedCostUsd ?? 0) >= 0.01 && (
                     <span
                       title={tUi(lang, 'stats_api_equiv_hint')}
-                      className="ml-auto text-[10px] font-mono font-medium text-slate-500 dark:text-zinc-400"
+                      className="ml-auto shrink-0 text-[10px] font-mono font-medium text-slate-500 dark:text-zinc-400"
                     >
                       ≈ {fmtUsd(reportData.totalEstimatedCostUsd ?? 0)}
                     </span>
@@ -1326,7 +1392,10 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                   </span>
                   {apiErrors.length > 0 ? (
                     <button
-                      onClick={() => setOverviewRightTab('alerts')}
+                      onClick={() => {
+                        rightTabTouchedRef.current = true;
+                        setOverviewRightTab('alerts');
+                      }}
                       className="text-[9px] font-mono font-semibold text-rose-500/90 dark:text-rose-400/90 hover:underline cursor-pointer"
                       title={tUi(lang, 'stats_alerts_count', { count: totalAlertCount })}
                     >
@@ -1334,7 +1403,10 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                     </button>
                   ) : totalAlertCount > 0 ? (
                     <button
-                      onClick={() => setOverviewRightTab('alerts')}
+                      onClick={() => {
+                        rightTabTouchedRef.current = true;
+                        setOverviewRightTab('alerts');
+                      }}
                       className="text-[9px] font-mono text-slate-400 dark:text-zinc-500 hover:text-slate-600 dark:hover:text-zinc-300 hover:underline cursor-pointer"
                     >
                       {tUi(lang, 'stats_alerts_count', { count: totalAlertCount })}
@@ -1550,16 +1622,20 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                   ? `${chron.length} ${tUi(lang, 'stats_unit_reqs')} ${tUi(lang, 'stats_zoom_live')}`
                   : globalPerf.rangeLabel;
 
+                const activeFocus: 'tok' | 'tps' | 'ttft' | 'cache' = spectrumFocus || 'tok';
+                const activeMetric = metricList.find((def) => def.id === activeFocus) || metricList[0];
+                const numericVals = activeMetric.series.filter((v): v is number => v !== null);
+                const peakVal = numericVals.length > 0 ? Math.max(...numericVals) : 0;
+                const avgVal = activeMetric.avgVal ?? 0;
+
                 const ambientGlowRgb =
-                  spectrumFocus === 'tok'
+                  activeFocus === 'tok'
                     ? '251,113,133'
-                    : spectrumFocus === 'tps'
+                    : activeFocus === 'tps'
                     ? '56,189,248'
-                    : spectrumFocus === 'ttft'
+                    : activeFocus === 'ttft'
                     ? '192,132,252'
-                    : spectrumFocus === 'cache'
-                    ? '52,211,153'
-                    : '129,140,248';
+                    : '52,211,153';
 
                 return (
                   <div className="md:col-span-6 relative overflow-hidden p-3.5 rounded-2xl bg-gradient-to-br from-[#232734] via-[#1a1d27] to-[#141720] dark:from-[#07090e] dark:via-[#05070b] dark:to-[#030407] border border-slate-900/15 dark:border-white/[0.14] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),0_14px_34px_-14px_rgba(15,23,42,0.28)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_18px_40px_-14px_rgba(0,0,0,0.85)] text-white flex flex-col justify-between gap-2 min-h-[224px]">
@@ -1571,72 +1647,78 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                     />
 
                     <div className="relative flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                      <div className="inline-flex items-center max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] gap-0.5">
-                        {metricList.map((def) => {
-                          const isFocused = spectrumFocus === def.id;
-                          const isDimmed = spectrumFocus !== null && !isFocused;
-                          return (
-                            <button
-                              key={def.id}
-                              type="button"
-                              onClick={() =>
-                                setSpectrumFocus((prev) =>
-                                  prev === def.id ? null : (def.id as 'tok' | 'tps' | 'ttft' | 'cache')
-                                )
-                              }
-                              className={`px-2 py-0.5 rounded-md text-[9.5px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1 transition-all cursor-pointer ${
-                                isFocused
-                                  ? 'bg-white/[0.15] text-white shadow-2xs'
-                                  : isDimmed
-                                  ? 'text-slate-400/60 hover:text-slate-200'
-                                  : 'text-slate-200/90 hover:bg-white/[0.07]'
-                              }`}
-                            >
-                              <span
-                                style={{
-                                  backgroundColor: def.color,
-                                  opacity: isDimmed ? 0.3 : 1,
-                                  boxShadow: isDimmed ? 'none' : `0 0 6px ${def.color}bb`,
-                                }}
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                              />
-                              <span>{def.label}</span>
-                            </button>
-                          );
-                        })}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[10px] font-semibold text-slate-300 shrink-0">
+                          {tUi(lang, 'stats_trend_title')}
+                        </span>
+                        <div className="inline-flex items-center max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08] gap-0.5">
+                          {metricList.map((def) => {
+                            const isFocused = activeFocus === def.id;
+                            return (
+                              <button
+                                key={def.id}
+                                type="button"
+                                onClick={() => setSpectrumFocus(def.id as 'tok' | 'tps' | 'ttft' | 'cache')}
+                                className={`px-2 py-0.5 rounded-md text-[9.5px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1 transition-all cursor-pointer ${
+                                  isFocused
+                                    ? 'bg-white/[0.16] text-white shadow-2xs font-semibold'
+                                    : 'text-slate-300/80 hover:text-white hover:bg-white/[0.07]'
+                                }`}
+                              >
+                                <span
+                                  style={{
+                                    backgroundColor: def.color,
+                                    boxShadow: isFocused ? `0 0 6px ${def.color}bb` : 'none',
+                                  }}
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                />
+                                <span>{def.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
-                      <div className="inline-flex p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.07] shrink-0">
-                        <button
-                          onClick={() => setSpectrumZoom('active')}
-                          className={`px-1.5 py-0.5 rounded-md text-[8.5px] font-medium transition-all cursor-pointer ${
-                            spectrumZoom === 'active'
-                              ? 'bg-white/90 text-slate-900 shadow-2xs'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {tUi(lang, 'stats_zoom_active')}
-                        </button>
-                        <button
-                          onClick={() => setSpectrumZoom('24h')}
-                          className={`px-1.5 py-0.5 rounded-md text-[8.5px] font-medium transition-all cursor-pointer ${
-                            spectrumZoom === '24h'
-                              ? 'bg-white/90 text-slate-900 shadow-2xs'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {globalPerf.zoomLabel}
-                        </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {numericVals.length > 0 && (
+                          <span className="hidden sm:inline-flex items-center gap-1.5 text-[9.5px] font-mono text-slate-300/90 tabular-nums">
+                            <span>{tUi(lang, 'stats_peak')} {activeMetric.format(peakVal)}</span>
+                            <span className="opacity-40">·</span>
+                            <span>{tUi(lang, 'stats_avg_ref')} {activeMetric.format(avgVal)}</span>
+                          </span>
+                        )}
+                        <div className="inline-flex p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.07] shrink-0">
+                          <button
+                            onClick={() => setSpectrumZoom('active')}
+                            className={`px-1.5 py-0.5 rounded-md text-[8.5px] font-medium transition-all cursor-pointer ${
+                              spectrumZoom === 'active'
+                                ? 'bg-white/90 text-slate-900 shadow-2xs'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {tUi(lang, 'stats_zoom_active')}
+                          </button>
+                          <button
+                            onClick={() => setSpectrumZoom('24h')}
+                            className={`px-1.5 py-0.5 rounded-md text-[8.5px] font-medium transition-all cursor-pointer ${
+                              spectrumZoom === '24h'
+                                ? 'bg-white/90 text-slate-900 shadow-2xs'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {globalPerf.zoomLabel}
+                          </button>
+                        </div>
                       </div>
                     </div>
 
                     <div className="relative">
                       <InteractiveSpectrumChart
-                        height={102}
+                        height={106}
                         labels={timeLabels}
                         zoomTooltip={tUi(lang, 'stats_chart_zoom_hint')}
-                        lines={metricList}
-                        focusedId={spectrumFocus}
+                        lines={[activeMetric]}
+                        focusedId={activeMetric.id}
                         footerRight={chartFooterRight}
                       />
                     </div>
@@ -1691,22 +1773,28 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
 
               {/* 右卡 (6 cols)：3-Tab 胶囊遥测卡 */}
               <div className="md:col-span-6 p-3.5 rounded-2xl bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] shadow-xs flex flex-col justify-between gap-2">
-                <div className="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5 gap-2">
-                  <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06]">
+                <div className="flex flex-wrap items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5 gap-2">
+                  <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06] max-w-full overflow-x-auto no-scrollbar">
                     <button
-                      onClick={() => setOverviewRightTab('tools')}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                        overviewRightTab === 'tools'
+                      onClick={() => {
+                        rightTabTouchedRef.current = true;
+                        setOverviewRightTab('alerts');
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                        overviewRightTab === 'alerts'
                           ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
                           : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'
                       }`}
                     >
-                      <Terminal className={`w-3 h-3 ${overviewRightTab === 'tools' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}`} />
-                      <span>{tUi(lang, 'stats_tool_matrix')}</span>
+                      <ShieldCheck className={`w-3 h-3 ${apiErrors.length > 0 ? 'text-rose-500/85' : overviewRightTab === 'alerts' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}`} />
+                      <span>{`${tUi(lang, 'stats_alerts_title')} (${totalAlertCount})`}</span>
                     </button>
                     <button
-                      onClick={() => setOverviewRightTab('context')}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                      onClick={() => {
+                        rightTabTouchedRef.current = true;
+                        setOverviewRightTab('context');
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                         overviewRightTab === 'context'
                           ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
                           : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'
@@ -1716,15 +1804,18 @@ export const Stats: React.FC<StatsProps> = ({ lang }) => {
                       <span>{tUi(lang, 'stats_context_tab')}</span>
                     </button>
                     <button
-                      onClick={() => setOverviewRightTab('alerts')}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                        overviewRightTab === 'alerts'
+                      onClick={() => {
+                        rightTabTouchedRef.current = true;
+                        setOverviewRightTab('tools');
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                        overviewRightTab === 'tools'
                           ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
                           : 'text-slate-500 dark:text-zinc-400 hover:text-slate-700 dark:hover:text-zinc-200'
                       }`}
                     >
-                      <ShieldCheck className={`w-3 h-3 ${apiErrors.length > 0 ? 'text-rose-500/85' : overviewRightTab === 'alerts' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}`} />
-                      <span>{`${tUi(lang, 'stats_alerts_title')} (${totalAlertCount})`}</span>
+                      <Terminal className={`w-3 h-3 ${overviewRightTab === 'tools' ? 'text-slate-700 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'}`} />
+                      <span>{tUi(lang, 'stats_tool_matrix')}</span>
                     </button>
                   </div>
 

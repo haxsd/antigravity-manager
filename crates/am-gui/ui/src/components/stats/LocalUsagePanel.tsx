@@ -58,7 +58,7 @@ export function LocalUsagePanel({ report, lang }: { report: LocalUsageReport; la
   return (
     <section aria-label={t('title')} className="flex flex-col gap-3 text-slate-900 dark:text-zinc-100">
       <p className="text-xs text-slate-600 dark:text-zinc-400">{t('description')} {t('unknown_note')}</p>
-      {report.sources.map((source) => (
+      {report.sources.filter((source) => source.source === 'antigravity').map((source) => (
         <section key={source.source} className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-[#16181e]">
           <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
             <h2 className="text-sm font-semibold">{t(source.source)}</h2>

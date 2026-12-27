@@ -45,6 +45,7 @@ import {
   isAccountHealthy,
   tierSortWeight,
 } from '../../utils/accountStatus';
+import { resolveEffectivePoolPreference } from '../../utils/uxHelpers';
 
 function normalizeSortMode(raw?: string | null): AccountsSortMode {
   if (raw === 'tier_desc' || raw === 'name_asc' || raw === 'custom' || raw === 'health_default') {
@@ -341,6 +342,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
   const [pinned, setPinned] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [justSwitched, setJustSwitched] = useState(false);
   const [todayStats, setTodayStats] = useState<TodayStatsState>(INITIAL_TODAY_STATS);
   const [statsError, setStatsError] = useState<string | null>(null);
@@ -354,6 +356,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
   const [poolPreference, setPoolPreference] = useState<DashboardPoolPreference>(
     () => readStoredDashboardPoolPreference() ?? 'balanced'
   );
+  const effectivePoolPref = resolveEffectivePoolPreference(poolPreference, hideClaudeQuota);
 
   // Zero-Border Mini View 透明底色注入
   useEffect(() => {
@@ -557,7 +560,9 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
         const g = gPool.hasData ? gPool.effectivePct : 100;
         const c = cPool.hasData ? cPool.effectivePct : 100;
         const tier = resolveTier(a);
-        const tooltip = `${formatCandidatePoolTooltip('Gemini', gPool)} | ${formatCandidatePoolTooltip('Claude', cPool)}`;
+        const tooltip = hideClaudeQuota
+          ? formatCandidatePoolTooltip('Gemini', gPool)
+          : `${formatCandidatePoolTooltip('Gemini', gPool)} | ${formatCandidatePoolTooltip('Claude', cPool)}`;
         return { acc: a, g, c, tier, tooltip };
       });
 
@@ -576,7 +581,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
       }
       return 0;
     });
-  }, [accounts, accountsSortMode]);
+  }, [accounts, accountsSortMode, hideClaudeQuota]);
 
   const handleTogglePin = async () => {
     const next = await api.setMiniPinned(!pinned);
@@ -602,26 +607,46 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
   };
 
   const handleSmartSwitch = async () => {
+    if (switchingId) return;
+    setSwitchError(null);
     setSwitchingId('__smart__');
     try {
-      await api.smartPickAccount(selectedHost, pickStrategy, poolPreference);
+      const picked = await api.smartPickAccount(selectedHost, pickStrategy, effectivePoolPref);
+      if (!picked) {
+        setSwitchError(tUi(lang, 'mini_no_backup_available'));
+        window.setTimeout(() => setSwitchError(null), 4000);
+        return;
+      }
       await loadData();
       setJustSwitched(true);
       setTimeout(() => setJustSwitched(false), 1400);
-    } catch {}
-    setSwitchingId(null);
+    } catch (e) {
+      setSwitchError(
+        tUi(lang, 'switch_failed_prefix') + (e instanceof Error ? e.message : String(e))
+      );
+      window.setTimeout(() => setSwitchError(null), 4000);
+    } finally {
+      setSwitchingId(null);
+    }
   };
 
   const handleDirectSwitch = async (accId: string) => {
     if (switchingId) return;
+    setSwitchError(null);
     setSwitchingId(accId);
     try {
       await api.switchAccount(accId, selectedHost, false);
       await loadData();
       setJustSwitched(true);
       setTimeout(() => setJustSwitched(false), 1200);
-    } catch {}
-    setSwitchingId(null);
+    } catch (e) {
+      setSwitchError(
+        tUi(lang, 'switch_failed_prefix') + (e instanceof Error ? e.message : String(e))
+      );
+      window.setTimeout(() => setSwitchError(null), 4000);
+    } finally {
+      setSwitchingId(null);
+    }
   };
 
   const hostTabs: { id: HostTarget; label: string; live: boolean; icon: React.FC<{ className?: string }> }[] = [
@@ -643,9 +668,9 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
       : tUi(lang, 'strategy_max_quota');
 
   const activePoolLabel =
-    poolPreference === 'gemini'
+    effectivePoolPref === 'gemini'
       ? 'Gemini'
-      : poolPreference === 'claude'
+      : effectivePoolPref === 'claude'
       ? 'Claude'
       : tUi(lang, 'pool_balanced');
 
@@ -895,6 +920,13 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
             </div>
           </div>
 
+          {/* 切换失败提示条 */}
+          {switchError && (
+            <div className="mx-3 mb-1 px-2.5 py-1.5 rounded-lg bg-rose-500/12 border border-rose-500/25 text-[10.5px] text-rose-700 dark:text-rose-300 break-words">
+              {switchError}
+            </div>
+          )}
+
           {/* 4. 备用候选账号一键直切列表（严格遵循主窗口账号列表排序） */}
           <div className="px-3 pt-1 pb-1.5 flex-1 min-h-0 flex flex-col">
             <div
@@ -902,7 +934,7 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
               title={activeSortLabel}
             >
               <span className="truncate">{tUi(lang, 'mini_quick_pool')}</span>
-              <span className="font-mono shrink-0">G / C</span>
+              <span className="font-mono shrink-0">{hideClaudeQuota ? 'Gemini' : 'G / C'}</span>
             </div>
             <div className="mini-scroll fade-mask-bottom-soft flex-1 overflow-y-auto space-y-1 pr-0.5 pb-2">
               {healthyCandidates.length === 0 ? (
@@ -928,12 +960,15 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
                   return (
                     <button
                       key={acc.id}
-                      onClick={() => handleDirectSwitch(acc.id)}
+                      disabled={isCurrent || switchingId !== null}
+                      onClick={() => {
+                        if (!isCurrent) void handleDirectSwitch(acc.id);
+                      }}
                       title={tooltip}
-                      className={`w-full px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 transition-colors ${
                         isCurrent
-                          ? 'bg-blue-50 dark:bg-blue-500/15 border border-blue-200/80 dark:border-blue-500/30'
-                          : 'bg-white/60 dark:bg-white/[0.02] hover:bg-white dark:hover:bg-white/[0.06] border border-gray-200/50 dark:border-transparent'
+                          ? 'bg-blue-50 dark:bg-blue-500/15 border border-blue-200/80 dark:border-blue-500/30 cursor-default'
+                          : 'bg-white/60 dark:bg-white/[0.02] hover:bg-white dark:hover:bg-white/[0.06] border border-gray-200/50 dark:border-transparent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -958,11 +993,20 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
                         >
                           {tier}
                         </span>
+                        {isCurrent && (
+                          <span className="px-1.5 py-[1px] rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[8.5px] font-semibold shrink-0">
+                            {tUi(lang, 'mini_current_badge')}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px] tabular-nums">
                         <span className={`${gCls} font-semibold`}>{g}%</span>
-                        <span className="text-gray-300 dark:text-zinc-600">/</span>
-                        <span className={`${cCls} font-semibold`}>{c}%</span>
+                        {!hideClaudeQuota && (
+                          <>
+                            <span className="text-gray-300 dark:text-zinc-600">/</span>
+                            <span className={`${cCls} font-semibold`}>{c}%</span>
+                          </>
+                        )}
                       </div>
                     </button>
                   );
@@ -1272,7 +1316,10 @@ export const MiniPopover: React.FC<MiniPopoverProps> = ({ lang, theme, onToggleT
                 <ChevronRight className="w-3 h-3 opacity-40 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0" />
               </>
             ) : (
-              <span className="truncate">{tUi(lang, 'mini_guard_ready')}</span>
+              <>
+                <span className="truncate">{tUi(lang, 'mini_view_today_stats_cta')}</span>
+                <ChevronRight className="w-3 h-3 opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0" />
+              </>
             )}
           </button>
         ) : (

@@ -16,6 +16,8 @@ import {
   MessageCircle,
   RefreshCw,
   RotateCcw,
+  Cpu,
+  FolderOpen,
 } from 'lucide-react';
 import { api, APP_VERSION_FALLBACK, AppConfig, isTauri, SystemInfo, UpdateSnapshot } from '../api';
 import { tUi } from '../i18n/ui';
@@ -25,12 +27,14 @@ import { ExecutorModelCard } from '../components/ExecutorModelCard';
 import { ZOOM_LEVELS, DEFAULT_ZOOM, getStoredZoom, applyZoom, snapToClosestZoom } from '../utils/zoom';
 import { saveUiZoom } from '../utils/uiState';
 import { useHideClaudeQuota } from '../utils/quota';
+import { detectOsPlatform, type PageNavIntent } from '../utils/uxHelpers';
 
 interface SettingsProps {
   lang: string;
+  navIntent?: PageNavIntent | null;
 }
 
-type SettingsSection = 'general' | 'about';
+type SettingsSection = 'general' | 'quota' | 'client' | 'data';
 
 const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = ({ checked, onChange }) => (
   <button
@@ -50,9 +54,21 @@ const Toggle: React.FC<{ checked: boolean; onChange: (v: boolean) => void }> = (
   </button>
 );
 
-export const Settings: React.FC<SettingsProps> = ({ lang }) => {
+export const Settings: React.FC<SettingsProps> = ({ lang, navIntent }) => {
   const [hideClaudeQuota, setHideClaudeQuota] = useHideClaudeQuota();
   const [activeSection, setActiveSection] = useState<SettingsSection>('general');
+  const [clientPathBusy, setClientPathBusy] = useState(false);
+  const platform = detectOsPlatform(
+    typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    typeof navigator !== 'undefined' ? navigator.platform : ''
+  );
+
+  useEffect(() => {
+    if (!navIntent || navIntent.tab !== 'settings') return;
+    if (navIntent.settingsSection) {
+      setActiveSection(navIntent.settingsSection);
+    }
+  }, [navIntent]);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [pageToast, setPageToast] = useState<{
@@ -526,15 +542,42 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
     }
   };
 
+  const handlePickClientFolder = async () => {
+    if (!isTauri() || clientPathBusy) return;
+    setClientPathBusy(true);
+    try {
+      const folder = await api.pickWorkspaceFolder();
+      if (folder) {
+        const next = { app: folder };
+        setCustomPaths(next);
+        void persistConfig({ customPaths: next });
+      }
+    } catch (e) {
+      console.warn('pick client folder failed:', e);
+    } finally {
+      setClientPathBusy(false);
+    }
+  };
+
   const navItems: { id: SettingsSection; label: string; icon: React.FC<{ className?: string }> }[] = [
     {
       id: 'general',
-      label: tUi(lang, 'settings_general'),
+      label: tUi(lang, 'settings_tab_general'),
       icon: Settings2,
     },
     {
-      id: 'about',
-      label: tUi(lang, 'settings_storage'),
+      id: 'quota',
+      label: tUi(lang, 'settings_tab_quota'),
+      icon: RefreshCw,
+    },
+    {
+      id: 'client',
+      label: tUi(lang, 'settings_tab_client'),
+      icon: Cpu,
+    },
+    {
+      id: 'data',
+      label: tUi(lang, 'settings_tab_data'),
       icon: Database,
     },
   ];
@@ -564,19 +607,19 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
           })}
         </div>
 
-        {/* 右侧：配置文件同步状态胶囊 */}
-        <div className="px-2.5 py-1 rounded-full bg-white dark:bg-[#16181e] border border-slate-200/80 dark:border-white/[0.10] text-[10px] font-mono text-slate-500 dark:text-zinc-400 flex items-center gap-2 shrink-0">
-          <span title={systemInfo.config_path}>config.json</span>
-          <span className="text-gray-300 dark:text-zinc-700">·</span>
-          {saveError ? <span role="alert" className="text-red-600">{saveError}</span> : savedNotice ? (
-            <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 font-sans font-semibold">
-              <Check className="w-3 h-3" />
-              {tUi(lang, 'settings_saved')}
-            </span>
-          ) : (
-            <span className="font-sans">{tUi(lang, 'settings_synced')}</span>
-          )}
-        </div>
+        {/* 仅在正在保存 / 已保存 / 失败时给出轻量反馈，不再常驻 config.json 技术胶囊 */}
+        {(saveError || savedNotice) && (
+          <div className="px-2.5 py-1 rounded-full bg-white dark:bg-[#16181e] border border-slate-200/80 dark:border-white/[0.10] text-[10px] flex items-center gap-1.5 shrink-0 shadow-2xs">
+            {saveError ? (
+              <span role="alert" className="text-red-600 dark:text-red-400 font-medium">{saveError}</span>
+            ) : (
+              <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-0.5 font-sans font-semibold">
+                <Check className="w-3 h-3" />
+                {tUi(lang, 'settings_saved')}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 主设置内容区 */}
@@ -590,7 +633,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
             <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
               <div className="pb-1.5 border-b border-gray-100 dark:border-white/5">
                 <h3 className="text-xs font-bold text-gray-900 dark:text-zinc-100">
-                  {tUi(lang, 'settings_quota_sync_title')}
+                  {tUi(lang, 'settings_tab_general')}
                 </h3>
               </div>
 
@@ -602,7 +645,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                       {tUi(lang, 'settings_ui_zoom_title')}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.06] text-[9.5px] font-mono text-gray-500 dark:text-zinc-400 whitespace-nowrap shrink-0">
-                      Cmd / Ctrl + / - / 0
+                      {platform === 'mac' ? 'Cmd + / - / 0' : 'Ctrl + / - / 0'}
                     </span>
                   </div>
                   <div className="text-[10px] text-gray-400">
@@ -651,8 +694,179 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </div>
               </div>
 
+              {/* 开机自启动 + 免打扰启动（留在托盘） */}
+              <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
+                      {tUi(lang, 'settings_launch_at_login')}
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      {tUi(lang, 'settings_launch_at_login_desc')}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={launchAtLogin}
+                    onChange={async (v) => {
+                      setLaunchAtLogin(v);
+                      try {
+                        await api.toggleAutoLaunch(v);
+                      } catch (e) {
+                        console.warn('toggleAutoLaunch failed:', e);
+                      }
+                      persistConfig({ autoLaunch: v });
+                    }}
+                  />
+                </div>
+
+                {launchAtLogin && (
+                  <div className="ml-3 pl-3 border-l-2 border-blue-500/20 dark:border-blue-400/20 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                        {tUi(lang, 'settings_quiet_autostart')}
+                      </div>
+                      <div className="text-[9.5px] text-gray-400 leading-relaxed">
+                        {tUi(lang, 'settings_quiet_autostart_desc')}
+                      </div>
+                    </div>
+                    <Toggle
+                      checked={quietAutostart}
+                      onChange={(v) => {
+                        setQuietAutostart(v);
+                        persistConfig({ quietAutostart: v });
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 菜单栏常驻与自定义点击行为 */}
+              <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
+                      {tUi(lang, platform === 'mac' ? 'settings_menubar_popover' : 'settings_tray_win_title')}
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      {tUi(lang, platform === 'mac' ? 'settings_menubar_popover_desc' : 'settings_tray_win_desc')}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={trayMode}
+                    onChange={(v) => {
+                      setTrayMode(v);
+                      persistConfig({ trayEnabled: v });
+                    }}
+                  />
+                </div>
+
+                {trayMode && (
+                  <div className="ml-3 pl-3 border-l-2 border-blue-500/20 dark:border-blue-400/20 flex flex-col gap-2">
+                    {/* 托盘左键点击行为 */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                          {tUi(lang, 'settings_tray_click_title')}
+                        </div>
+                        <div className="text-[9.5px] text-gray-400">
+                          {tUi(lang, 'settings_tray_click_desc')}
+                        </div>
+                      </div>
+                      <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                        {(
+                          [
+                            { id: 'popover', key: 'settings_tray_click_popover' },
+                            { id: 'main', key: 'settings_tray_click_main' },
+                            { id: 'menu', key: 'settings_tray_click_menu' },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            onClick={() => {
+                              setTrayClickAction(item.id);
+                              persistConfig({ trayClick: item.id });
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                              trayClickAction === item.id
+                                ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
+                                : 'text-gray-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {tUi(lang, item.key)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 主窗口关闭按钮行为 */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                          {tUi(lang, 'settings_close_action_title')}
+                        </div>
+                        <div className="text-[9.5px] text-gray-400">
+                          {tUi(lang, 'settings_close_action_desc')}
+                        </div>
+                      </div>
+                      <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                        {(
+                          [
+                            { val: true, key: 'settings_close_hide' },
+                            { val: false, key: 'settings_close_quit' },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={String(item.val)}
+                            onClick={() => {
+                              setCloseToTray(item.val);
+                              persistConfig({ closeToTray: item.val });
+                            }}
+                            className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                              closeToTray === item.val
+                                ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
+                                : 'text-gray-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {tUi(lang, item.key)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {/* 轻量模式（释放前端进程） */}
+                    <div className="flex items-center justify-between gap-4 pt-1 border-t border-gray-100/80 dark:border-white/[0.04]">
+                      <div>
+                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
+                          {tUi(lang, 'settings_lightweight_title')}
+                        </div>
+                        <div className="text-[9.5px] text-gray-400">
+                          {tUi(lang, 'settings_lightweight_desc')}
+                        </div>
+                      </div>
+                      <Toggle
+                        checked={lightweightMode}
+                        onChange={(v) => {
+                          setLightweightMode(v);
+                          persistConfig({ lightweightMode: v });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeSection === 'quota' && (
+          <div className="flex flex-col gap-3">
+            <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
+              <div className="pb-1.5 border-b border-gray-100 dark:border-white/5">
+                <h3 className="text-xs font-bold text-gray-900 dark:text-zinc-100">
+                  {tUi(lang, 'settings_tab_quota')}
+                </h3>
+              </div>
               {/* 静默配额轮询 */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
                     {tUi(lang, 'settings_polling_title')}
@@ -844,40 +1058,42 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </div>
               </div>
 
-              {/* 默认偏好模型池 */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div className="min-w-0">
-                  <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
-                    {tUi(lang, 'settings_default_pool_title')}
+              {/* 默认偏好模型池（隐藏 Claude 配额时一并隐藏，避免仅剩无效选项） */}
+              {!hideClaudeQuota && (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-100 dark:border-white/5">
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
+                      {tUi(lang, 'settings_default_pool_title')}
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      {tUi(lang, 'settings_default_pool_desc')}
+                    </div>
                   </div>
-                  <div className="text-[10px] text-gray-400">
-                    {tUi(lang, 'settings_default_pool_desc')}
+                  <div className="inline-flex max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
+                    {([
+                      { id: 'balanced', label: tUi(lang, 'pool_balanced') },
+                      { id: 'claude', label: 'Claude' },
+                      { id: 'gemini', label: 'Gemini' },
+                    ] as const).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setDefaultPool(item.id);
+                          persistConfig({ pool: item.id });
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                          defaultPool === item.id
+                            ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
+                            : 'text-gray-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
-                <div className="inline-flex max-w-full overflow-x-auto no-scrollbar p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
-                  {([
-                    { id: 'balanced', label: tUi(lang, 'pool_balanced') },
-                    { id: 'claude', label: 'Claude' },
-                    { id: 'gemini', label: 'Gemini' },
-                  ] as const).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setDefaultPool(item.id);
-                        persistConfig({ pool: item.id });
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                        defaultPool === item.id
-                          ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
-                          : 'text-gray-500 dark:text-zinc-400'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
 
               {/* 隐藏 Claude & GPT 配额显示 */}
               <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-white/5">
@@ -895,165 +1111,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 />
               </div>
 
-              {/* 开机自启动 + 免打扰启动（留在托盘） */}
-              <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
-                      {tUi(lang, 'settings_launch_at_login')}
-                    </div>
-                    <div className="text-[10px] text-gray-400">
-                      {tUi(lang, 'settings_launch_at_login_desc')}
-                    </div>
-                  </div>
-                  <Toggle
-                    checked={launchAtLogin}
-                    onChange={async (v) => {
-                      setLaunchAtLogin(v);
-                      try {
-                        await api.toggleAutoLaunch(v);
-                      } catch {}
-                      persistConfig({ autoLaunch: v });
-                    }}
-                  />
-                </div>
-
-                {launchAtLogin && (
-                  <div className="ml-3 pl-3 border-l-2 border-blue-500/20 dark:border-blue-400/20 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
-                        {tUi(lang, 'settings_quiet_autostart')}
-                      </div>
-                      <div className="text-[9.5px] text-gray-400 leading-relaxed">
-                        {tUi(lang, 'settings_quiet_autostart_desc')}
-                      </div>
-                    </div>
-                    <Toggle
-                      checked={quietAutostart}
-                      onChange={(v) => {
-                        setQuietAutostart(v);
-                        persistConfig({ quietAutostart: v });
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 菜单栏常驻与自定义点击行为 */}
-              <div className="flex flex-col gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-[11.5px] font-semibold text-gray-800 dark:text-zinc-200">
-                      {tUi(lang, 'settings_menubar_popover')}
-                    </div>
-                    <div className="text-[10px] text-gray-400">
-                      {tUi(lang, 'settings_menubar_popover_desc')}
-                    </div>
-                  </div>
-                  <Toggle
-                    checked={trayMode}
-                    onChange={(v) => {
-                      setTrayMode(v);
-                      persistConfig({ trayEnabled: v });
-                    }}
-                  />
-                </div>
-
-                {trayMode && (
-                  <div className="ml-3 pl-3 border-l-2 border-blue-500/20 dark:border-blue-400/20 flex flex-col gap-2">
-                    {/* 托盘左键点击行为 */}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
-                          {tUi(lang, 'settings_tray_click_title')}
-                        </div>
-                        <div className="text-[9.5px] text-gray-400">
-                          {tUi(lang, 'settings_tray_click_desc')}
-                        </div>
-                      </div>
-                      <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
-                        {(
-                          [
-                            { id: 'popover', key: 'settings_tray_click_popover' },
-                            { id: 'main', key: 'settings_tray_click_main' },
-                            { id: 'menu', key: 'settings_tray_click_menu' },
-                          ] as const
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            onClick={() => {
-                              setTrayClickAction(item.id);
-                              persistConfig({ trayClick: item.id });
-                            }}
-                            className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                              trayClickAction === item.id
-                                ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
-                                : 'text-gray-500 dark:text-zinc-400'
-                            }`}
-                          >
-                            {tUi(lang, item.key)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 主窗口关闭按钮行为 */}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
-                          {tUi(lang, 'settings_close_action_title')}
-                        </div>
-                        <div className="text-[9.5px] text-gray-400">
-                          {tUi(lang, 'settings_close_action_desc')}
-                        </div>
-                      </div>
-                      <div className="inline-flex p-0.5 rounded-lg bg-gray-100 dark:bg-white/[0.05]">
-                        {(
-                          [
-                            { val: true, key: 'settings_close_hide' },
-                            { val: false, key: 'settings_close_quit' },
-                          ] as const
-                        ).map((item) => (
-                          <button
-                            key={String(item.val)}
-                            onClick={() => {
-                              setCloseToTray(item.val);
-                              persistConfig({ closeToTray: item.val });
-                            }}
-                            className={`px-2.5 py-1 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                              closeToTray === item.val
-                                ? 'bg-white dark:bg-[#22242b] text-blue-600 dark:text-blue-400 shadow-2xs'
-                                : 'text-gray-500 dark:text-zinc-400'
-                            }`}
-                          >
-                            {tUi(lang, item.key)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    {/* 轻量模式（释放前端进程） */}
-                    <div className="flex items-center justify-between gap-4 pt-1 border-t border-gray-100/80 dark:border-white/[0.04]">
-                      <div>
-                        <div className="text-[11px] font-medium text-gray-700 dark:text-zinc-300">
-                          {tUi(lang, 'settings_lightweight_title')}
-                        </div>
-                        <div className="text-[9.5px] text-gray-400">
-                          {tUi(lang, 'settings_lightweight_desc')}
-                        </div>
-                      </div>
-                      <Toggle
-                        checked={lightweightMode}
-                        onChange={(v) => {
-                          setLightweightMode(v);
-                          persistConfig({ lightweightMode: v });
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
             </div>
+          </div>
+        )}
 
+        {activeSection === 'client' && (
+          <div className="flex flex-col gap-3">
             {/* 自定义执行模型（Executor-Only BYOM） */}
             <ExecutorModelCard lang={lang} showToast={showToast} />
 
@@ -1123,6 +1186,16 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                           placeholder={systemInfo[`${item.key}_path`] || tUi(lang, 'settings_custom_path_placeholder')}
                         />
                         <button
+                          type="button"
+                          disabled={!isTauri() || clientPathBusy}
+                          onClick={() => void handlePickClientFolder()}
+                          title={!isTauri() ? tUi(lang, 'settings_browse_folder_desktop_only') : undefined}
+                          className="px-2 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.06] dark:hover:bg-white/[0.10] text-[10px] font-medium text-gray-700 dark:text-zinc-200 disabled:opacity-45 disabled:cursor-not-allowed shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>{tUi(lang, 'settings_browse_folder')}</span>
+                        </button>
+                        <button
                           onClick={() => handleCopy(customPaths[item.key] || systemInfo[`${item.key}_path`])}
                           title={tUi(lang, 'settings_copy_path')}
                           className="p-1.5 rounded-lg hover:bg-gray-200/80 dark:hover:bg-white/10 text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
@@ -1180,7 +1253,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
         {/* ========================================================= */}
         {/* TAB 3: 数据存储与关于 (本地 SQLite 备份 + 版本与开源赞助)    */}
         {/* ========================================================= */}
-        {activeSection === 'about' && (
+        {activeSection === 'data' && (
           <div className="flex flex-col gap-3">
             {/* 本地 SQLite 存储与备份管理 */}
             <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] rounded-2xl p-4 shadow-2xs flex flex-col gap-3">
@@ -1193,7 +1266,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                 </p>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
                 <div className="p-2.5 rounded-lg bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                   <span className="text-[9.5px] text-gray-400 block">{tUi(lang, 'settings_db_size')}</span>
                   <span className="text-sm font-bold font-mono tabular-nums text-gray-900 dark:text-zinc-100">
@@ -1206,12 +1279,7 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                     {systemInfoLoaded ? systemInfo.total_logged_requests.toLocaleString() : '--'}
                   </span>
                 </div>
-                <div className="p-2.5 rounded-lg bg-gray-50/90 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
-                  <span className="text-[9.5px] text-gray-400 block">{tUi(lang, 'settings_memory')}</span>
-                  <span className="text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {systemInfoLoaded ? `${systemInfo.memory_usage_mb} MB` : '--'}
-                  </span>
-                </div>
+
               </div>
 
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100 dark:border-white/5">
@@ -1240,9 +1308,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
                   <span>{tUi(lang, 'settings_prune_logs')}</span>
                 </button>
               </div>
+              <p className="text-[10px] text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
+                {tUi(lang, 'settings_export_security_hint')}
+              </p>
             </div>
 
-            {/* 任务日志守护（SSD 写入保护） */}
+            {/* 后台日志防膨胀 */}
             <TaskLogGuardCard
               lang={lang}
               showToast={(msg, isError) => showToast(isError ? 'error' : 'success', msg)}
@@ -1317,20 +1388,12 @@ export const Settings: React.FC<SettingsProps> = ({ lang }) => {
 
                 {/* 3. 使用教程 */}
                 <a
-                  href={
-                    lang.startsWith('zh')
-                      ? 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE_ZH.md'
-                      : 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE.md'
-                  }
+                  href="https://github.com/haxsd/antigravity-manager#readme"
                   target="_blank"
                   rel="noreferrer"
                   onClick={(e) => {
                     e.preventDefault();
-                    void api.openExternalUrl(
-                      lang.startsWith('zh')
-                        ? 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE_ZH.md'
-                        : 'https://github.com/haxsd/antigravity-manager/blob/main/docs/BRIDGE_GUIDE.md'
-                    );
+                    void api.openExternalUrl('https://github.com/haxsd/antigravity-manager#readme');
                   }}
                   className="bg-gray-50/80 dark:bg-white/[0.03] p-3 rounded-xl border border-gray-100 dark:border-white/5 hover:border-violet-300/70 dark:hover:border-violet-500/40 transition-all group flex flex-col items-center text-center gap-2 cursor-pointer"
                 >

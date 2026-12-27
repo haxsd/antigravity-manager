@@ -167,3 +167,18 @@ textarea:focus-visible {
   -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
 }
+
+/* 彻底隐藏原生 select 下拉箭头，统一由外层 ChevronDown 图标渲染（适配内核缩放及新版 Chromium ::picker-icon） */
+select.am-select-clean {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+select.am-select-clean::-ms-expand {
+  display: none !important;
+}
+select.am-select-clean::picker-icon {
+  display: none !important;
+  content: none !important;
+}

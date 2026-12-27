@@ -787,13 +787,9 @@ export const ExecutorModelCard: React.FC<{
           {/* 底部状态反馈与动作栏 */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-col gap-0.5 text-[10px]">
-              {status?.catalog_model_key && (
-                <span className="font-mono text-gray-400">
-                  Executor key: {status.catalog_model_key}
-                </span>
-              )}
               {isRunning && (
                 <span
+                  title={status?.catalog_model_key ? `Executor key: ${status.catalog_model_key}` : undefined}
                   className={
                     catalogFetches > 0
                       ? 'text-emerald-600 dark:text-emerald-400 font-medium'

@@ -10,8 +10,6 @@ import {
   Tag,
   BookCopy,
   CheckCircle2,
-  Eye,
-  EyeOff,
   ArrowUpDown,
   ArrowRightLeft,
   MoreHorizontal,
@@ -21,6 +19,8 @@ import {
   GripVertical,
   LayoutGrid,
   List,
+  Copy,
+  Users,
 } from 'lucide-react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { api, HostTarget, BackendAccount, ActiveHostStatus } from '../api';
@@ -54,6 +54,7 @@ import {
   tierSortWeight,
   type AccountChannelStatus,
 } from '../utils/accountStatus';
+import { getVisibleAccountTierTabs, type PageNavIntent } from '../utils/uxHelpers';
 
 export type SortMode = 'health_default' | 'name_asc' | 'tier_desc' | 'custom';
 export type ViewMode = 'table' | 'card';
@@ -166,21 +167,21 @@ const QuotaPoolDisplay: React.FC<QuotaPoolDisplayProps> = React.memo(({
   }
 
   return (
-    <div className="flex flex-col justify-center gap-2 px-2 py-2 min-h-[48px] h-full min-w-0 overflow-hidden rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.08] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+    <div className="flex flex-col justify-center gap-1.5 px-2 py-1.5 min-h-[48px] h-full min-w-0 overflow-hidden rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.08] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       {rows.length === 0 ? (
         <div className="flex items-center gap-1.5 min-w-0">
-          <div className="w-[60px] shrink-0 flex items-center gap-1 leading-none">
-            <span className="text-[11px] font-bold text-slate-800 dark:text-zinc-100">
+          <div className="w-[54px] shrink-0 flex items-center gap-1 leading-none">
+            <span className="text-[10.5px] font-bold text-slate-800 dark:text-zinc-100">
               {isGemini ? 'Gemini' : 'Claude'}
             </span>
-            <QuotaWindowBadge window="7d" className="text-[9px] px-1 py-[0.5px] opacity-40" />
+            <QuotaWindowBadge window="7d" className="text-[8.5px] px-0.5 py-[0.5px] opacity-40" />
           </div>
-          <QuotaMatrixBar pool={pool} window="7d" percentage={0} empty cols={cols} className="flex-1 min-w-[36px] h-[12px]" />
+          <QuotaMatrixBar pool={pool} window="7d" percentage={0} empty cols={cols} className="flex-1 min-w-[24px] h-[12px]" />
           <div className="flex items-center justify-end gap-1 font-mono tabular-nums shrink-0 leading-none">
-            <span className="text-[10.5px] font-bold w-[31px] text-right text-slate-400 dark:text-zinc-500">
+            <span className="text-[10px] font-bold w-[30px] text-right text-slate-400 dark:text-zinc-500">
               --
             </span>
-            <span className="text-[9px] text-slate-400 dark:text-zinc-500 w-[42px] text-right">
+            <span className="text-[8.5px] text-slate-400 dark:text-zinc-500 w-[40px] text-right">
               --
             </span>
           </div>
@@ -207,11 +208,11 @@ const QuotaPoolDisplay: React.FC<QuotaPoolDisplayProps> = React.memo(({
           return (
             <div key={item.window} title={tooltip} className="flex items-center gap-1.5 min-w-0">
               {/* 模型名 + 窗口高对比度胶囊层级 */}
-              <div className="w-[60px] shrink-0 flex items-center gap-1 leading-none">
-                <span className="text-[11px] font-bold text-slate-800 dark:text-zinc-100">
+              <div className="w-[54px] shrink-0 flex items-center gap-1 leading-none">
+                <span className="text-[10.5px] font-bold text-slate-800 dark:text-zinc-100">
                   {isGemini ? 'Gemini' : 'Claude'}
                 </span>
-                <QuotaWindowBadge window={item.window} className="text-[9px] px-1 py-[0.5px]" />
+                <QuotaWindowBadge window={item.window} className="text-[8.5px] px-0.5 py-[0.5px]" />
               </div>
 
               {/* 精密 2×20 晶格微方块矩阵进度条 + 1px 官方时间节奏标尺 */}
@@ -220,15 +221,15 @@ const QuotaPoolDisplay: React.FC<QuotaPoolDisplayProps> = React.memo(({
                 window={item.window}
                 percentage={item.percentage}
                 cols={cols}
-                className="flex-1 min-w-[36px] h-[12px]"
+                className="flex-1 min-w-[24px] h-[12px]"
               />
 
               {/* 纯净右对齐数值与倒计时 */}
               <div className="flex items-center justify-end gap-1 font-mono tabular-nums shrink-0 leading-none">
-                <span className={`text-[10.5px] font-bold w-[31px] text-right ${quotaPctTextClass(item.percentage)}`}>
+                <span className={`text-[10px] font-bold w-[30px] text-right ${quotaPctTextClass(item.percentage)}`}>
                   {item.percentage}%
                 </span>
-                <span className="text-[9px] w-[42px] text-right whitespace-nowrap truncate text-slate-400 dark:text-zinc-500">
+                <span className="text-[8.5px] w-[40px] text-right whitespace-nowrap truncate text-slate-400 dark:text-zinc-500">
                   {item.resetText}
                 </span>
               </div>
@@ -242,10 +243,13 @@ const QuotaPoolDisplay: React.FC<QuotaPoolDisplayProps> = React.memo(({
 
 interface AccountsProps {
   lang: string;
+  navIntent?: PageNavIntent | null;
 }
 
-export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
-  const [hideClaudeQuota, setHideClaudeQuota] = useHideClaudeQuota();
+export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
+  const [hideClaudeQuota] = useHideClaudeQuota();
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
+  const [isBatchRefreshing, setIsBatchRefreshing] = useState(false);
   // 1. 检索与分类状态
   const [searchQuery, setSearchQuery] = useState('');
   const [filterTab, setFilterTab] = useState<'all' | 'plus' | 'pro' | 'ultra' | 'enterprise' | 'free' | 'warning'>('all');
@@ -324,6 +328,18 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
   } | null>(null);
   const [tempTagInput, setTempTagInput] = useState('');
   const [importJsonInput, setImportJsonInput] = useState('');
+
+  useEffect(() => {
+    if (!navIntent || navIntent.tab !== 'accounts') return;
+    if (navIntent.accountsFilter === 'warning') {
+      setFilterTab('warning');
+    } else if (navIntent.accountsFilter === 'all') {
+      setFilterTab('all');
+    }
+    if (navIntent.openAddAccount) {
+      setActiveModal({ type: 'oauth' });
+    }
+  }, [navIntent]);
 
   useEffect(() => {
     if (!activeModal || activeModal.type === 'oauth') return;
@@ -511,6 +527,8 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       }
     } catch (e) {
       console.warn('Accounts load fallback:', e);
+    } finally {
+      setAccountsLoaded(true);
     }
   }, [lang]);
 
@@ -555,6 +573,11 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
       warning: accounts.filter((a) => a.isAbnormal).length,
     };
   }, [accounts]);
+
+  const visibleTierTabs = useMemo(
+    () => getVisibleAccountTierTabs(tabCounts, filterTab),
+    [tabCounts, filterTab]
+  );
 
   // 筛选与多维排序计算 (无论何种排序，不可用账号默认沉底)
   const filteredAccounts = useMemo(() => {
@@ -761,6 +784,52 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     },
     [commitReorder]
   );
+
+  const handleCopyEmail = async (email: string) => {
+    try {
+      await navigator.clipboard?.writeText(email);
+      setSwitchToast({ type: 'success', message: tUi(lang, 'toast_copied_email') });
+      setTimeout(() => setSwitchToast(null), 1800);
+    } catch {
+      setSwitchToast({ type: 'error', message: email });
+      setTimeout(() => setSwitchToast(null), 2200);
+    }
+  };
+
+  const handleBatchRefresh = async () => {
+    if (selectedIds.length === 0 || isBatchRefreshing) return;
+    setIsBatchRefreshing(true);
+    setSwitchToast({
+      message: tUi(lang, 'toast_refreshing_all'),
+      type: 'success',
+    });
+    try {
+      const failedEmails: string[] = [];
+      for (const id of selectedIds) {
+        const acc = accounts.find((a) => a.id === id);
+        try {
+          await api.refreshAccountQuota(id);
+        } catch {
+          if (acc) failedEmails.push(acc.email);
+        }
+      }
+      await loadAccountsData();
+      if (failedEmails.length === 0) {
+        setSwitchToast({
+          message: tUi(lang, 'toast_all_refreshed'),
+          type: 'success',
+        });
+      } else {
+        setSwitchToast({
+          message: tUi(lang, 'toast_refresh_failed') + failedEmails.join(', '),
+          type: 'error',
+        });
+      }
+    } finally {
+      setIsBatchRefreshing(false);
+      setTimeout(() => setSwitchToast(null), 2400);
+    }
+  };
 
   const handleToggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]));
@@ -1124,6 +1193,33 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
     }
   };
 
+  const handleCopyExportJson = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      const json = await api.exportAccountsBackup(selectedIds.length ? selectedIds : undefined);
+      await navigator.clipboard.writeText(json);
+      setSwitchToast({ message: tUi(lang, 'add_acc_oauth_copied'), type: 'success' });
+      setTimeout(() => setSwitchToast(null), 2000);
+    } catch (e: any) {
+      setSwitchToast({ type: 'error', message: tUi(lang, 'toast_export_failed') + (e?.message || String(e)) });
+      setTimeout(() => setSwitchToast(null), 3000);
+    }
+  };
+
+  const handleImportJsonFile = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const text = evt.target?.result;
+      if (typeof text === 'string') {
+        setImportJsonInput(text);
+      }
+    };
+    reader.readAsText(file);
+  };
+
   // 导出全量账号备份包 (对齐主分支 antigravity_accounts_YYYY-MM-DD.json 命名与 {"accounts": [...]} 格式)
   const handleExportBackup = async () => {
     try {
@@ -1195,93 +1291,52 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
           )}
         </div>
 
-        {/* 分类快捷分段胶囊（桌面弹性填充、移动端独占一行，带右侧渐隐滚动提示） */}
+        {/* 分类快捷分段胶囊（自动隐藏数量为 0 的档位） */}
         <div className="order-3 md:order-2 w-full md:w-auto md:flex-1 min-w-0">
           <div className="h-7 flex items-center p-0.5 pr-5 bg-gray-100/85 dark:bg-[#1a1b1f] rounded-lg border border-gray-200/50 dark:border-white/5 text-[11px] min-w-0 max-w-full overflow-x-auto no-scrollbar fade-mask-right">
-            <button
-              type="button"
-              onClick={() => setFilterTab('all')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'all'
-                  ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 shadow-2xs font-semibold'
-                  : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-zinc-100'
-              }`}
-            >
-              <span>{tUi(lang, 'all')}</span>
-              <span className="tabular-nums opacity-55 text-[10px]">{tabCounts.all}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('plus')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'plus'
-                  ? 'bg-blue-600 text-white shadow-2xs font-semibold'
-                  : 'text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400'
-              }`}
-            >
-              <span>PLUS</span>
-              <span className="tabular-nums opacity-75 text-[10px]">{tabCounts.plus}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('pro')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'pro'
-                  ? 'bg-blue-600 text-white shadow-2xs font-semibold'
-                  : 'text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400'
-              }`}
-            >
-              <span>PRO</span>
-              <span className="tabular-nums opacity-75 text-[10px]">{tabCounts.pro}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('ultra')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'ultra'
+            {visibleTierTabs.map((tabKey) => {
+              const label =
+                tabKey === 'all'
+                  ? tUi(lang, 'all')
+                  : tabKey === 'warning'
+                    ? tUi(lang, 'errors')
+                    : tabKey.toUpperCase();
+              const count = tabCounts[tabKey];
+              const isActive = filterTab === tabKey;
+              const activeCls =
+                tabKey === 'ultra'
                   ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-2xs font-semibold'
-                  : 'text-amber-600/85 hover:text-amber-700 dark:text-amber-400/85 dark:hover:text-amber-300'
-              }`}
-            >
-              <span>ULTRA</span>
-              <span className="tabular-nums opacity-75 text-[10px]">{tabCounts.ultra}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('enterprise')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'enterprise'
-                  ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-2xs font-semibold'
-                  : 'text-emerald-600/85 hover:text-emerald-700 dark:text-emerald-400/85 dark:hover:text-emerald-300'
-              }`}
-            >
-              <span>ENTERPRISE</span>
-              <span className="tabular-nums opacity-75 text-[10px]">{tabCounts.enterprise}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('free')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'free'
-                  ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 shadow-2xs font-semibold'
-                  : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-zinc-100'
-              }`}
-            >
-              <span>FREE</span>
-              <span className="tabular-nums opacity-55 text-[10px]">{tabCounts.free}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setFilterTab('warning')}
-              className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                filterTab === 'warning'
-                  ? 'bg-rose-500 text-white shadow-2xs font-semibold'
-                  : 'text-rose-500/85 hover:text-rose-600 dark:text-rose-400/85 dark:hover:text-rose-300'
-              }`}
-            >
-              <span>{tUi(lang, 'errors')}</span>
-              <span className="tabular-nums opacity-75 text-[10px]">{tabCounts.warning}</span>
-            </button>
+                  : tabKey === 'enterprise'
+                    ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-2xs font-semibold'
+                    : tabKey === 'warning'
+                      ? 'bg-rose-500 text-white shadow-2xs font-semibold'
+                      : tabKey === 'pro' || tabKey === 'plus'
+                        ? 'bg-blue-600 text-white shadow-2xs font-semibold'
+                        : 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-100 shadow-2xs font-semibold';
+              const idleCls =
+                tabKey === 'ultra'
+                  ? 'text-amber-600/85 hover:text-amber-700 dark:text-amber-400/85 dark:hover:text-amber-300'
+                  : tabKey === 'enterprise'
+                    ? 'text-emerald-600/85 hover:text-emerald-700 dark:text-emerald-400/85 dark:hover:text-emerald-300'
+                    : tabKey === 'warning'
+                      ? 'text-rose-500/85 hover:text-rose-600 dark:text-rose-400/85 dark:hover:text-rose-300'
+                      : tabKey === 'pro' || tabKey === 'plus'
+                        ? 'text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400'
+                        : 'text-gray-500 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-zinc-100';
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setFilterTab(tabKey)}
+                  className={`h-6 px-2 rounded-md font-medium transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                    isActive ? activeCls : idleCls
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className="tabular-nums opacity-65 text-[10px]">{count}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1379,10 +1434,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                       : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
                   }`}
                 >
-                  <div className="flex flex-col">
-                    <span>{tUi(lang, 'sort_health_full')}</span>
-                    <span className="text-[9.5px] opacity-60 font-normal">{tUi(lang, 'sort_health')}</span>
-                  </div>
+                  <span>{tUi(lang, 'sort_health_full')}</span>
                   {sortMode === 'health_default' && <Check className="w-3.5 h-3.5 text-blue-600" />}
                 </DropdownMenu.Item>
 
@@ -1409,10 +1461,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                       : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
                   }`}
                 >
-                  <div className="flex flex-col">
-                    <span>{tUi(lang, 'sort_alpha')}</span>
-                    <span className="text-[9.5px] opacity-60 font-normal">A → Z</span>
-                  </div>
+                  <span>{tUi(lang, 'sort_alpha')}</span>
                   {sortMode === 'name_asc' && <Check className="w-3.5 h-3.5 text-blue-600" />}
                 </DropdownMenu.Item>
 
@@ -1463,21 +1512,6 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
           </div>
 
           <div className="w-px h-4 bg-slate-200/90 dark:bg-white/10 mx-0.5 shrink-0" />
-
-          {/* 隐藏/显示 Claude & GPT 配额 */}
-          <button
-            onClick={() => setHideClaudeQuota(!hideClaudeQuota)}
-            className={`h-7 px-2 rounded-lg flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
-              hideClaudeQuota
-                ? 'bg-purple-500/12 text-purple-600 dark:text-purple-300 border border-purple-500/25'
-                : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-100 hover:bg-gray-100/90 dark:hover:bg-white/[0.06]'
-            }`}
-            title={tUi(lang, 'settings_hide_claude_gpt_quota')}
-            aria-label={tUi(lang, 'settings_hide_claude_gpt_quota')}
-          >
-            {hideClaudeQuota ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            <span>Claude</span>
-          </button>
 
           {/* 刷新全量配额（无边框纯图标按钮） */}
           <button
@@ -1540,20 +1574,68 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
         </button>
       </div>
 
-      {/* 视图内容区：支持列表风格 (table) 与 4 轨胶囊卡片风格 (card) */}
-      {viewMode === 'table' ? (
+      {/* 视图内容区：空态 / 列表风格 (table) / 4 轨胶囊卡片风格 (card) */}
+      {accountsLoaded && filteredAccounts.length === 0 ? (
+        <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-10 shadow-xs flex flex-col items-center justify-center text-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+            <Users className="w-5 h-5" />
+          </div>
+          {accounts.length === 0 ? (
+            <>
+              <div className="space-y-1 max-w-md">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                  {tUi(lang, 'acc_empty_title')}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-zinc-400 leading-relaxed">
+                  {tUi(lang, 'acc_empty_desc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal({ type: 'oauth' })}
+                className="mt-1 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{tUi(lang, 'add_account')}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1 max-w-md">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                  {tUi(lang, 'acc_filter_empty_title')}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-zinc-400 leading-relaxed">
+                  {tUi(lang, 'acc_filter_empty_desc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterTab('all');
+                  setSelectedTag('all');
+                }}
+                className="mt-1 px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-gray-800 dark:text-zinc-100 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                {tUi(lang, 'acc_clear_filters')}
+              </button>
+            </>
+          )}
+        </div>
+      ) : viewMode === 'table' ? (
         <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-xl overflow-x-auto mini-scroll shadow-2xs relative w-full">
-          <table className="w-full min-w-[780px] text-left border-collapse table-fixed">
+          <table className="w-full min-w-[580px] text-left border-collapse table-fixed">
             <colgroup>
-              <col className="w-[48px]" />
-              <col className="w-[268px] xl:w-[304px]" />
+              <col className="w-[44px]" />
+              <col className="w-[196px] xl:w-[264px]" />
               <col className="w-auto" />
-              <col className="w-[176px]" />
+              <col className="w-[136px]" />
             </colgroup>
 
             <thead className="bg-gray-50/80 dark:bg-[#16171b]/80 border-b border-gray-200/60 dark:border-white/5 text-gray-500 dark:text-zinc-400">
               <tr>
-                <th className="pl-[30px] pr-1.5 py-2.5 align-middle">
+                <th className="pl-[24px] pr-1 py-2.5 align-middle">
                   <div className="flex items-center">
                     <AccountCheckbox
                       checked={visibleSelectedCount === filteredAccounts.length && filteredAccounts.length > 0}
@@ -1563,94 +1645,15 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                   </div>
                 </th>
                 <th className="px-2.5 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px]">
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger asChild>
-                      <button className="flex items-center gap-1 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer group outline-none">
-                        <span>{tUi(lang, 'account_tags')}</span>
-                        <ArrowUpDown className="w-2.5 h-2.5 opacity-60 group-hover:opacity-100" />
-                        <span className="text-[9px] text-gray-400 dark:text-zinc-500 font-normal">
-                          ({sortMode === 'health_default' ? tUi(lang, 'sort_health') : sortMode === 'name_asc' ? 'A-Z' : sortMode === 'tier_desc' ? 'Tier' : tUi(lang, 'sort_custom')})
-                        </span>
-                      </button>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content
-                        align="start"
-                        sideOffset={6}
-                        className="w-44 p-1 bg-white dark:bg-[#1a1b20] border border-gray-200 dark:border-zinc-800 rounded-xl shadow-xl z-50 text-[11px] animate-in fade-in-0 zoom-in-95 duration-100"
-                      >
-                        <DropdownMenu.Item
-                          onClick={() => handleChangeSortMode('health_default')}
-                          className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer outline-none ${
-                            sortMode === 'health_default'
-                              ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 font-semibold'
-                              : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <div className="flex flex-col">
-                            <span>{tUi(lang, 'sort_health_full')}</span>
-                            <span className="text-[9.5px] opacity-60 font-normal">{tUi(lang, 'sort_health_full')}</span>
-                          </div>
-                          {sortMode === 'health_default' && <Check className="w-3.5 h-3.5 text-blue-600" />}
-                        </DropdownMenu.Item>
-
-                        <DropdownMenu.Item
-                          onClick={() => handleChangeSortMode('tier_desc')}
-                          className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer outline-none ${
-                            sortMode === 'tier_desc'
-                              ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 font-semibold'
-                              : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <div className="flex flex-col">
-                            <span>{tUi(lang, 'sort_tier')}</span>
-                            <span className="text-[9.5px] opacity-60 font-normal">ENTERPRISE / ULTRA / PRO &gt; FREE</span>
-                          </div>
-                          {sortMode === 'tier_desc' && <Check className="w-3.5 h-3.5 text-blue-600" />}
-                        </DropdownMenu.Item>
-
-                        <DropdownMenu.Item
-                          onClick={() => handleChangeSortMode('name_asc')}
-                          className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer outline-none ${
-                            sortMode === 'name_asc'
-                              ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 font-semibold'
-                              : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <div className="flex flex-col">
-                            <span>{tUi(lang, 'sort_alpha')}</span>
-                            <span className="text-[9.5px] opacity-60 font-normal">{tUi(lang, 'sort_alpha')}</span>
-                          </div>
-                          {sortMode === 'name_asc' && <Check className="w-3.5 h-3.5 text-blue-600" />}
-                        </DropdownMenu.Item>
-
-                        <DropdownMenu.Separator className="h-px bg-gray-100 dark:bg-zinc-800 my-1" />
-
-                        <DropdownMenu.Item
-                          onClick={() => handleChangeSortMode('custom')}
-                          className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer outline-none ${
-                            sortMode === 'custom'
-                              ? 'bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-400 font-semibold'
-                              : 'text-gray-700 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <div className="flex flex-col">
-                            <span>{tUi(lang, 'sort_custom')}</span>
-                            <span className="text-[9.5px] opacity-60 font-normal">{tUi(lang, 'sort_custom')}</span>
-                          </div>
-                          {sortMode === 'custom' && <Check className="w-3.5 h-3.5 text-blue-600" />}
-                        </DropdownMenu.Item>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Root>
+                  <span>{tUi(lang, 'account_tags')}</span>
                 </th>
                 <th className="px-2.5 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px]">
-                  <div className="flex items-center justify-between">
-                    <span>{tUi(lang, 'quota_pools')}</span>
-                    <span className="text-[9px] text-gray-400 font-normal">{tUi(lang, 'quota_hint_stream_reservoir')}</span>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="whitespace-nowrap">{tUi(lang, 'quota_pools')}</span>
+                    <span className="hidden xl:inline text-[9px] text-gray-400 font-normal whitespace-nowrap">{tUi(lang, 'quota_hint_stream_reservoir')}</span>
                   </div>
                 </th>
-                <th className="px-2 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px] text-center w-[164px]">
+                <th className="px-1 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px] text-center w-[136px]">
                   <span>{tUi(lang, 'control_actions')}</span>
                 </th>
               </tr>
@@ -1676,18 +1679,13 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                   <tr
                     key={acc.id}
                     data-account-item-id={acc.id}
-                    onPointerDown={(e) => handlePointerDragStart(e, acc.id, false)}
-                    className={`transition-colors group select-none ${tierRowClass} ${
+                    className={`transition-colors group ${tierRowClass} ${
                       isDragged ? 'opacity-40 bg-blue-50 dark:bg-blue-900/20' : ''
                     } ${isDragOver ? 'border-t-2 border-t-blue-500 dark:border-t-blue-400 bg-blue-50/40 dark:bg-blue-500/10' : ''}`}
-                    style={{
-                      userSelect: 'none',
-                      WebkitUserSelect: 'none',
-                    } as React.CSSProperties}
                   >
                     {/* 自由拖动手柄 + 垂直对齐表头的圆角复选框 */}
-                    <td className="pl-2.5 pr-1.5 py-2.5 align-middle">
-                      <div className="flex items-center gap-1.5">
+                    <td className="pl-1.5 pr-1 py-2.5 align-middle">
+                      <div className="flex items-center gap-1">
                         <div
                           onPointerDown={(e) => handlePointerDragStart(e, acc.id, true)}
                           className="cursor-grab active:cursor-grabbing text-gray-300 opacity-50 group-hover:opacity-100 hover:text-gray-600 dark:text-zinc-600 dark:hover:text-zinc-300 transition-all shrink-0 touch-none"
@@ -1707,7 +1705,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                       <div className="flex flex-col gap-1 min-w-0 pr-1">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className="font-semibold truncate text-[11px] text-gray-900 dark:text-zinc-100"
+                            className="font-semibold truncate text-[11px] text-gray-900 dark:text-zinc-100 select-text"
                             title={acc.email}
                           >
                             {acc.email}
@@ -1726,40 +1724,34 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                             {acc.tier}
                           </span>
 
-                          {/* 复制账号 Refresh Token (RT) */}
-                          <button
-                            type="button"
-                            onClick={() => handleCopyRefreshToken(acc.id)}
-                            className="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-zinc-800 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 cursor-pointer ml-auto"
-                            title={tUi(lang, 'acc_copy_rt')}
-                            aria-label={tUi(lang, 'acc_copy_rt')}
-                          >
-                            {copiedId === acc.id ? (
-                              <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                            ) : (
-                              <BookCopy className="w-3 h-3" />
-                            )}
-                          </button>
+                          <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyEmail(acc.email)}
+                              className="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-zinc-800 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                              title={tUi(lang, 'acc_copy_email')}
+                              aria-label={tUi(lang, 'acc_copy_email')}
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyRefreshToken(acc.id)}
+                              className="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-zinc-800 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                              title={tUi(lang, 'acc_copy_rt')}
+                              aria-label={tUi(lang, 'acc_copy_rt')}
+                            >
+                              {copiedId === acc.id ? (
+                                <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <BookCopy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
                         </div>
 
-                        {/* 第二行：通道徽标 + 应用激活状态标签 + 用户自定义标签 */}
+                        {/* 第二行：旧通道补授提示 + 应用激活状态标签 + 用户自定义标签 */}
                         <div className="flex flex-wrap items-center gap-1 min-w-0">
-                          {acc.channelStatus === 'dual' && (
-                            <span
-                              className="px-1 py-0 text-[8px] font-bold rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-700/50 shrink-0"
-                              title={tUi(lang, 'channel_dual_tooltip')}
-                            >
-                              {tUi(lang, 'channel_badge_dual')}
-                            </span>
-                          )}
-                          {acc.channelStatus === 'unified' && (
-                            <span
-                              className="px-1 py-0 text-[8px] font-bold rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-700/50 shrink-0"
-                              title={tUi(lang, 'channel_unified_tooltip')}
-                            >
-                              {tUi(lang, 'channel_badge_unified')}
-                            </span>
-                          )}
                           {acc.channelStatus === 'legacy' && (
                             <button
                               type="button"
@@ -1949,7 +1941,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                           </div>
                         </div>
                       ) : (
-                        <div className={`grid ${!hideClaudeQuota && acc.claudeQuota ? 'grid-cols-2' : 'grid-cols-1'} gap-2 w-full min-w-0 pr-1 items-stretch`}>
+                        <div className={`grid ${!hideClaudeQuota && acc.claudeQuota ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'} gap-2 w-full min-w-0 pr-1 items-stretch`}>
                           <QuotaPoolDisplay pool="gemini" quota={acc.geminiQuota} lang={lang} />
                           {!hideClaudeQuota && acc.claudeQuota && (
                             <QuotaPoolDisplay pool="claude" quota={acc.claudeQuota} lang={lang} />
@@ -1959,8 +1951,8 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                     </td>
 
                     {/* 栏 3：快捷控制台 (首行纯文字多端切号 + 次行操作工具) */}
-                    <td className="px-2 py-2 align-middle text-center whitespace-nowrap">
-                      <div className="p-1 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-[164px] mx-auto shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
+                    <td className="px-1.5 py-2 align-middle text-center whitespace-nowrap">
+                      <div className="p-1 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-[120px] mx-auto shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
                         {/* 第一行：主切号动作按钮（明确语义 + 已绑定/可切换强区分） */}
                         <div className="w-full">
                           {[
@@ -1973,20 +1965,22 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                               <button
                                 key={host.id}
                                 type="button"
-                                disabled={Boolean(switchingHost)}
-                                onClick={() => handleToggleHost(acc.id, host.id)}
-                                className={`relative w-full h-6 rounded-md text-[10.5px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer select-none ${
+                                disabled={Boolean(switchingHost) || isActive}
+                                onClick={() => {
+                                  if (!isActive) void handleToggleHost(acc.id, host.id);
+                                }}
+                                className={`relative w-full h-6 rounded-md text-[10.5px] font-semibold flex items-center justify-center gap-1.5 transition-all select-none ${
                                   isSwitching
                                     ? 'bg-blue-600 text-white opacity-90 cursor-wait'
                                     : isActive
-                                    ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
-                                    : 'bg-slate-900/[0.05] hover:bg-blue-600 hover:text-white dark:bg-white/[0.08] dark:hover:bg-blue-500 dark:hover:text-white text-slate-700 dark:text-zinc-200 border border-transparent'
+                                    ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 cursor-default'
+                                    : 'bg-slate-900/[0.05] hover:bg-blue-600 hover:text-white dark:bg-white/[0.08] dark:hover:bg-blue-500 dark:hover:text-white text-slate-700 dark:text-zinc-200 border border-transparent cursor-pointer'
                                 }`}
                                 title={
                                   isSwitching
                                     ? tUi(lang, 'host_switching_to', { host: host.label })
                                     : isActive
-                                    ? tUi(lang, 'host_bound_to', { host: host.label })
+                                    ? tUi(lang, 'dash_current_in_use')
                                     : tUi(lang, 'host_switch_to', { host: host.label })
                                 }
                               >
@@ -1994,13 +1988,13 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                                   <RefreshCw className="w-3 h-3 animate-spin text-white" />
                                 ) : isActive ? (
                                   <>
-                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
-                                    <span>{lang.startsWith('zh') ? `已绑定 ${host.label}` : `Active · ${host.label}`}</span>
+                                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                    <span>{`${tUi(lang, 'acc_active_in_use')} ✓`}</span>
                                   </>
                                 ) : (
                                   <>
                                     <ArrowRightLeft className="w-3 h-3 shrink-0 opacity-75" />
-                                    <span>{lang.startsWith('zh') ? `切换至 ${host.label}` : `Use for ${host.label}`}</span>
+                                    <span>{tUi(lang, 'acc_switch_to_this')}</span>
                                   </>
                                 )}
                               </button>
@@ -2088,14 +2082,9 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
               <div
                 key={acc.id}
                 data-account-item-id={acc.id}
-                onPointerDown={(e) => handlePointerDragStart(e, acc.id, false)}
-                className={`${cardTierBg} border rounded-xl p-3 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between gap-2.5 relative overflow-hidden group select-none ${cardBorderClass} ${
+                className={`${cardTierBg} border rounded-xl p-3 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between gap-2.5 relative overflow-hidden group ${cardBorderClass} ${
                   isDragged ? 'opacity-40 scale-[0.98]' : ''
                 } ${isDragOver ? 'ring-2 ring-blue-500 border-blue-500 scale-[1.01]' : ''}`}
-                style={{
-                  userSelect: 'none',
-                  WebkitUserSelect: 'none',
-                } as React.CSSProperties}
               >
                 {/* 卡片头部：拖拽手柄 + 复选框 + 邮箱 + 活跃宿主指示 + 订阅等级胶囊 + 复制 RT */}
                 <div className="flex flex-col gap-1.5 min-w-0">
@@ -2113,7 +2102,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                         onChange={() => handleToggleSelect(acc.id)}
                       />
                       <span
-                        className="font-bold text-[11.5px] truncate text-gray-900 dark:text-zinc-100"
+                        className="font-bold text-[11.5px] truncate text-gray-900 dark:text-zinc-100 select-text"
                         title={acc.email}
                       >
                         {acc.email}
@@ -2147,6 +2136,16 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                         {acc.tier}
                       </span>
 
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyEmail(acc.email)}
+                        className="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-zinc-800 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                        title={tUi(lang, 'acc_copy_email')}
+                        aria-label={tUi(lang, 'acc_copy_email')}
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+
                       {/* 快捷复制 RT */}
                       <button
                         type="button"
@@ -2164,24 +2163,8 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                     </div>
                   </div>
 
-                  {/* 卡片第二行：通道徽标 + 状态徽章与自定义 Tag 标签展示区 */}
+                  {/* 卡片第二行：旧凭证提示 + 状态徽章与自定义 Tag 标签展示区 */}
                   <div className="flex flex-wrap items-center gap-1 pl-6 min-w-0">
-                    {acc.channelStatus === 'dual' && (
-                      <span
-                        className="px-1 py-0 text-[8px] font-bold rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-700/50 shrink-0"
-                        title={tUi(lang, 'channel_dual_tooltip')}
-                      >
-                        {tUi(lang, 'channel_badge_dual')}
-                      </span>
-                    )}
-                    {acc.channelStatus === 'unified' && (
-                      <span
-                        className="px-1 py-0 text-[8px] font-bold rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-700/50 shrink-0"
-                        title={tUi(lang, 'channel_unified_tooltip')}
-                      >
-                        {tUi(lang, 'channel_badge_unified')}
-                      </span>
-                    )}
                     {acc.channelStatus === 'legacy' && (
                       <button
                         type="button"
@@ -2338,20 +2321,22 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                         <button
                           key={host.id}
                           type="button"
-                          disabled={Boolean(switchingHost)}
-                          onClick={() => handleToggleHost(acc.id, host.id)}
-                          className={`relative w-full h-6 rounded-md text-[10.5px] font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer select-none ${
+                          disabled={Boolean(switchingHost) || isActive}
+                          onClick={() => {
+                            if (!isActive) void handleToggleHost(acc.id, host.id);
+                          }}
+                          className={`relative w-full h-6 rounded-md text-[10.5px] font-semibold flex items-center justify-center gap-1.5 transition-all select-none ${
                             isSwitching
                               ? 'bg-blue-600 text-white opacity-90 cursor-wait'
                               : isActive
-                              ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
-                              : 'bg-slate-900/[0.05] hover:bg-blue-600 hover:text-white dark:bg-white/[0.08] dark:hover:bg-blue-500 dark:hover:text-white text-slate-700 dark:text-zinc-200 border border-transparent'
+                              ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 cursor-default'
+                              : 'bg-slate-900/[0.05] hover:bg-blue-600 hover:text-white dark:bg-white/[0.08] dark:hover:bg-blue-500 dark:hover:text-white text-slate-700 dark:text-zinc-200 border border-transparent cursor-pointer'
                           }`}
                           title={
                             isSwitching
                               ? tUi(lang, 'host_switching_to', { host: host.label })
                               : isActive
-                              ? tUi(lang, 'host_bound_to', { host: host.label })
+                              ? tUi(lang, 'dash_current_in_use')
                               : tUi(lang, 'host_switch_to', { host: host.label })
                           }
                         >
@@ -2359,13 +2344,13 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                             <RefreshCw className="w-3 h-3 animate-spin text-white" />
                           ) : isActive ? (
                             <>
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
-                              <span>{lang.startsWith('zh') ? `已绑定 ${host.label}` : `Active · ${host.label}`}</span>
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>{`${tUi(lang, 'acc_active_in_use')} ✓`}</span>
                             </>
                           ) : (
                             <>
                               <ArrowRightLeft className="w-3 h-3 shrink-0 opacity-75" />
-                              <span>{lang.startsWith('zh') ? `切换至 ${host.label}` : `Use for ${host.label}`}</span>
+                              <span>{tUi(lang, 'acc_switch_to_this')}</span>
                             </>
                           )}
                         </button>
@@ -2437,10 +2422,12 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={handleRefreshAll}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 dark:bg-black/10 dark:hover:bg-black/20 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+              type="button"
+              disabled={isBatchRefreshing}
+              onClick={() => void handleBatchRefresh()}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 dark:bg-black/10 dark:hover:bg-black/20 disabled:opacity-50 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className={`w-3.5 h-3.5 ${isBatchRefreshing ? 'animate-spin' : ''}`} />
               <span>{tUi(lang, 'batch_refresh')}</span>
             </button>
             <button
@@ -2561,16 +2548,28 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                   </div>
                 </div>
 
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                  {tUi(lang, 'acc_export_security_hint')}
+                </div>
+
                 <div className="mini-scroll p-3 bg-gray-50 dark:bg-zinc-900 rounded-xl text-xs font-mono text-gray-600 dark:text-zinc-400 max-h-40 overflow-y-auto">
                   {JSON.stringify(exportAccounts.map((a) => ({ id: a.id, email: a.email, alias: a.alias, tier: a.tier, tags: a.tags })), null, 2)}
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2">
                   <button
+                    type="button"
+                    onClick={() => void handleCopyExportJson()}
+                    className="px-3.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-gray-700 dark:text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {tUi(lang, 'acc_export_copy_btn')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleExportBackup}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    {tUi(lang, 'acc_export_copy_json')}
+                    {tUi(lang, 'acc_export_download_json')}
                   </button>
                 </div>
               </div>
@@ -2589,6 +2588,27 @@ export const Accounts: React.FC<AccountsProps> = ({ lang }) => {
                     </h3>
                     <p className="text-xs text-gray-400">{tUi(lang, 'acc_import_desc')}</p>
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    id="accounts-import-json-file"
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleImportJsonFile(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById('accounts-import-json-file')?.click()}
+                    className="w-full px-3 py-2 rounded-xl bg-gray-50 dark:bg-white/[0.04] border border-dashed border-gray-300 dark:border-white/[0.14] hover:border-blue-400 text-xs font-medium text-gray-700 dark:text-zinc-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 opacity-75" />
+                    <span>{tUi(lang, 'acc_import_pick_file')}</span>
+                  </button>
                 </div>
 
                 <textarea

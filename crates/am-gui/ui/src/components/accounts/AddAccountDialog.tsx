@@ -457,51 +457,57 @@ export function AddAccountDialog({
           </button>
         </div>
 
-        {/* 账号类型选择：Unified (2.40+) vs 旧个人 vs 企业 / GCP */}
+        {/* 账号类型选择：默认仅展示“个人账号（默认）”与“企业 / GCP”，旧版个人通道折叠收起 */}
         {(activeTab === 'oauth' || activeTab === 'token') && (
-          <div className="grid grid-cols-3 gap-1 p-1 bg-gray-100 dark:bg-zinc-900 rounded-xl mb-3.5 sm:mb-4 border border-gray-200/60 dark:border-zinc-800">
-            <button
-              type="button"
-              onClick={() => {
-                setAccountType('unified');
-                setOauthUrl('');
-              }}
-              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
-                accountType === 'unified'
-                  ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              {tUi(lang, 'add_acc_type_unified')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAccountType('personal');
-                setOauthUrl('');
-              }}
-              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
-                accountType === 'personal'
-                  ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              {tUi(lang, 'add_acc_type_personal')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAccountType('enterprise');
-                setOauthUrl('');
-              }}
-              className={`py-1.5 px-1.5 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
-                accountType === 'enterprise'
-                  ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              {tUi(lang, 'add_acc_type_enterprise')}
-            </button>
+          <div className="mb-3.5 sm:mb-4 space-y-2">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-gray-100 dark:bg-zinc-900 rounded-xl border border-gray-200/60 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountType('unified');
+                  setOauthUrl('');
+                }}
+                className={`py-1.5 px-2 rounded-lg text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
+                  accountType === 'unified'
+                    ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
+                    : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                {tUi(lang, 'add_acc_type_personal_simple')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountType('enterprise');
+                  setOauthUrl('');
+                }}
+                className={`py-1.5 px-2 rounded-lg text-[11px] leading-snug text-center font-medium transition-all cursor-pointer ${
+                  accountType === 'enterprise'
+                    ? 'bg-white dark:bg-[#23252c] shadow-sm text-blue-600 dark:text-blue-400 font-semibold'
+                    : 'text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-zinc-200'
+                }`}
+              >
+                {tUi(lang, 'add_acc_type_enterprise')}
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  if (accountType === 'personal') {
+                    setAccountType('unified');
+                  } else {
+                    setAccountType('personal');
+                  }
+                  setOauthUrl('');
+                }}
+                className="text-[10px] text-gray-400 dark:text-zinc-500 hover:text-gray-600 dark:hover:text-zinc-300 underline underline-offset-2 cursor-pointer"
+              >
+                {accountType === 'personal'
+                  ? tUi(lang, 'add_acc_type_legacy_back')
+                  : tUi(lang, 'add_acc_type_legacy_toggle')}
+              </button>
+            </div>
           </div>
         )}
 

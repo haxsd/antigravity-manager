@@ -22,7 +22,6 @@ export const NavActions: React.FC<NavActionsProps> = ({
   onLanguageChange,
   updateState,
   onUpdatePillClick,
-  onCheckUpdate,
 }) => {
   const currentLangObj = LANGUAGES.find((l) => l.code === lang) || LANGUAGES[0];
 
@@ -33,8 +32,6 @@ export const NavActions: React.FC<NavActionsProps> = ({
       updateState.phase === 'installing' ||
       updateState.phase === 'ready' ||
       updateState.phase === 'error');
-
-  const isChecking = updateState?.phase === 'checking';
 
   return (
     <div className="flex items-center gap-2 select-none">
@@ -81,24 +78,7 @@ export const NavActions: React.FC<NavActionsProps> = ({
         </button>
       )}
 
-      {/* 常驻一键检查更新（发现新版时切换为上方醒目胶囊） */}
-      {!showUpdatePill && (
-        <button
-          type="button"
-          data-update-popover-trigger="true"
-          onClick={onCheckUpdate}
-          disabled={isChecking}
-          aria-label={tUi(lang, 'settings_update_check')}
-          title={tUi(lang, isChecking ? 'settings_update_checking' : 'settings_update_check')}
-          className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-gray-100 dark:bg-[#15161b] hover:bg-gray-200 dark:hover:bg-[#26272f] flex items-center justify-center transition-colors duration-150 border border-transparent dark:border-[#26272f]/40 cursor-pointer disabled:cursor-wait"
-        >
-          {isChecking ? (
-            <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
-          ) : (
-            <ArrowUpCircle className="w-[18px] h-[18px] text-gray-700 dark:text-gray-300" />
-          )}
-        </button>
-      )}
+      {/* 发现新版本 / 下载 / 待重启时在顶栏展示胶囊；平时检查更新留在「设置 → 数据与关于」 */}
 
       {/* 语言选择下拉菜单 (Radix UI) - 保持与主分支一致的胶囊文字与精致下拉 */}
       <DropdownMenu.Root>

@@ -428,7 +428,17 @@ export const ModelAnalyticsView: React.FC<ModelAnalyticsViewProps> = ({
                   {tUi(lang, 'stats_no_model_data')}
                 </div>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2.5">
+                  {/* 模型占比汇总条 */}
+                  <div className="w-full h-2 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden flex gap-px">
+                    {modelSegments.map((s) => (
+                      <div
+                        key={s.model}
+                        style={{ width: `${s.pct}%`, backgroundColor: s.color }}
+                        title={`${s.model}: ${s.pct.toFixed(1)}%`}
+                      />
+                    ))}
+                  </div>
                   <div className="grid grid-cols-12 gap-2 text-[9.5px] font-semibold text-gray-400 pb-1">
                     <div className="col-span-4">{tUi(lang, 'stats_th_model')}</div>
                     <div className="col-span-3">{tUi(lang, 'stats_avg_speed_short')}</div>
@@ -624,213 +634,291 @@ export const ModelAnalyticsView: React.FC<ModelAnalyticsViewProps> = ({
         </section>
       </div>
 
-      {/* 第二层：左 6 列全模型明细对比 | 右 6 列主力工程与最近调用双 Tab */}
+      {/* 第二层：全部模型时直出主力工程 + 最近调用（不重复列模型榜）；单模型时左侧速切榜 + 右侧双 Tab */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-stretch">
-        <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
-          <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5">
-            <span className="text-xs font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-indigo-500" />
-              <span>{tUi(lang, 'stats_top_models')}</span>
-            </span>
-            <span className="text-[10px] font-mono text-gray-400">
-              {fmtTok(summary.tokens)}
-            </span>
-          </div>
-
-          {models.length === 0 ? (
-            <div className="py-8 text-center text-xs text-gray-400">
-              {tUi(lang, 'stats_no_model_data')}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              {/* 连续占比条 */}
-              <div className="w-full h-2 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden flex gap-px">
-                {modelSegments.map((s) => (
-                  <div
-                    key={s.model}
-                    style={{ width: `${s.pct}%`, backgroundColor: s.color }}
-                    title={`${s.model}: ${s.pct.toFixed(1)}%`}
-                  />
-                ))}
+        {isAll ? (
+          <>
+            <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5">
+                <span className="text-xs font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5">
+                  <FolderGit2 className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{tUi(lang, 'stats_top_workspaces_dist')}</span>
+                </span>
+                <span className="text-[10px] font-mono text-gray-400">
+                  {tUi(lang, 'stats_tab_workspaces_short')} ({reportData.byProject.length})
+                </span>
               </div>
+              {reportData.byProject.length === 0 ? (
+                <div className="py-8 text-center text-xs text-gray-400">
+                  {tUi(lang, 'stats_no_project_data')}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {reportData.byProject.slice(0, 5).map((p) => {
+                    const pct = reportData.totalTokens > 0 ? (p.totalTokens / reportData.totalTokens) * 100 : 0;
+                    return (
+                      <button
+                        key={p.workspaceName}
+                        type="button"
+                        onClick={() => onSelectProject(p.workspaceName)}
+                        className="flex flex-col gap-1 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="flex items-center gap-1.5 font-semibold text-gray-800 dark:text-zinc-200 truncate">
+                            <FolderGit2 className="w-3 h-3 text-indigo-500 shrink-0" />
+                            <span className="truncate">{p.workspaceName}</span>
+                          </span>
+                          <span className="font-mono text-gray-600 dark:text-zinc-300 shrink-0">
+                            {fmtTok(p.totalTokens)} ({pct.toFixed(0)}%)
+                          </span>
+                        </div>
+                        <div className="w-full h-1 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden">
+                          <div
+                            style={{ width: `${Math.max(3, pct)}%` }}
+                            className="h-full rounded-full bg-indigo-500/80"
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
-              <div className="flex flex-col gap-1">
-                {models.map((m, idx) => (
+            <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5">
+                <span className="text-xs font-semibold text-gray-900 dark:text-zinc-100">
+                  {tUi(lang, 'stats_recent_calls')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenLedger('')}
+                  className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  <span>{tUi(lang, 'stats_view_ledger')}</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {scopedRecords.slice(0, 6).map((r) => (
                   <button
-                    key={m.requestedModel}
+                    key={r.id}
                     type="button"
-                    onClick={() => onSelectModel(m.requestedModel)}
-                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
-                      selectedModelFilter === m.requestedModel
-                        ? 'bg-blue-50 dark:bg-blue-500/10'
-                        : 'hover:bg-gray-50 dark:hover:bg-white/[0.03]'
-                    }`}
+                    onClick={() => onSelectRecord(r)}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors font-mono text-[10.5px] cursor-pointer"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: MODEL_COLORS[idx % MODEL_COLORS.length] }}
-                      />
-                      <span className="text-[11px] font-semibold font-mono text-gray-900 dark:text-zinc-100 truncate">
-                        {m.requestedModel}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-gray-400 shrink-0">{r.time.includes(' ') ? r.time.split(' ')[1] : r.time}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[9.5px] font-semibold truncate max-w-[96px]">
+                        {r.workspace}
+                      </span>
+                      <span className="truncate text-gray-800 dark:text-zinc-200 font-semibold">
+                        {r.sessionTitle || r.requestedModel}
                       </span>
                     </div>
-                    <div className="flex items-center gap-3 font-mono text-[10.5px] tabular-nums shrink-0">
-                      <span className="text-gray-500 dark:text-zinc-400 w-12 text-right">
-                        {fmtTok(m.totalTokens)}
+                    <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                      <span className="text-gray-700 dark:text-zinc-300">
+                        {r.tokensPerSecond > 0 ? `${r.tokensPerSecond.toFixed(0)} t/s` : '-'}
                       </span>
-                      <span className="text-emerald-600 dark:text-emerald-400 w-11 text-right font-semibold">
-                        {m.cacheHitRate.toFixed(0)}%
-                      </span>
-                      <span className="text-gray-600 dark:text-zinc-300 w-10 text-right">
-                        {(m.avgTtftMs || 0) > 0 ? `${((m.avgTtftMs || 0) / 1000).toFixed(1)}s` : '-'}
-                      </span>
-                      <span className="text-sky-600 dark:text-sky-400 w-14 text-right font-semibold">
-                        {(m.avgTps || 0) > 0 ? `${(m.avgTps || 0).toFixed(0)} t/s` : '-'}
-                      </span>
-                      <span className="text-gray-500 dark:text-zinc-400 w-9 text-right">
-                        {m.sharePercentage.toFixed(0)}%
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {fmtTok(r.inputTokens + r.cachedTokens + r.outputTokens)}
                       </span>
                     </div>
                   </button>
                 ))}
+                {scopedRecords.length === 0 && (
+                  <div className="py-8 text-center text-xs text-gray-400">
+                    {tUi(lang, 'stats_no_ledger_records')}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
-        </section>
+            </section>
+          </>
+        ) : (
+          <>
+            <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5">
+                <span className="text-xs font-semibold text-gray-900 dark:text-zinc-100 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{tUi(lang, 'stats_top_models')}</span>
+                </span>
+                <span className="text-[10px] font-mono text-gray-400">
+                  {fmtTok(summary.tokens)}
+                </span>
+              </div>
 
-        {/* 右卡：主力工程分布 & 最近调用 */}
-        <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
-          <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5 gap-2">
-            <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => setDetailTab('workspaces')}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                  detailTab === 'workspaces'
-                    ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-white shadow-2xs'
-                    : 'text-gray-500 dark:text-zinc-400'
-                }`}
-              >
-                {tUi(lang, 'stats_tab_workspaces_short')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDetailTab('requests')}
-                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
-                  detailTab === 'requests'
-                    ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-white shadow-2xs'
-                    : 'text-gray-500 dark:text-zinc-400'
-                }`}
-              >
-                {tUi(lang, 'stats_recent_calls')}
-              </button>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenLedger(focusedModel ? focusedModel.requestedModel : '')}
-              className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-            >
-              <span>{tUi(lang, 'stats_view_ledger')}</span>
-              <ChevronRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          {detailTab === 'workspaces' ? (
-            <div className="flex flex-col gap-1.5">
-              {!focusedModel ? (
-                reportData.byProject.slice(0, 5).map((p) => {
-                  const pct = reportData.totalTokens > 0 ? (p.totalTokens / reportData.totalTokens) * 100 : 0;
-                  return (
-                    <button
-                      key={p.workspaceName}
-                      type="button"
-                      onClick={() => onSelectProject(p.workspaceName)}
-                      className="flex flex-col gap-1 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="flex items-center gap-1.5 font-semibold text-gray-800 dark:text-zinc-200 truncate">
-                          <FolderGit2 className="w-3 h-3 text-indigo-500 shrink-0" />
-                          <span className="truncate">{p.workspaceName}</span>
-                        </span>
-                        <span className="font-mono text-gray-600 dark:text-zinc-300 shrink-0">
-                          {fmtTok(p.totalTokens)} ({pct.toFixed(0)}%)
-                        </span>
-                      </div>
-                      <div className="w-full h-1 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden">
-                        <div
-                          style={{ width: `${Math.max(3, pct)}%` }}
-                          className="h-full rounded-full bg-indigo-500/80"
-                        />
-                      </div>
-                    </button>
-                  );
-                })
-              ) : (focusedModel.topWorkspaces?.length ?? 0) > 0 ? (
-                (focusedModel.topWorkspaces || []).slice(0, 5).map(([ws, tok]) => {
-                  const pct = focusedModel.totalTokens > 0 ? (tok / focusedModel.totalTokens) * 100 : 0;
-                  return (
-                    <button
-                      key={ws}
-                      type="button"
-                      onClick={() => onSelectProject(ws)}
-                      className="flex flex-col gap-1 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-gray-800 dark:text-zinc-200 truncate">{ws}</span>
-                        <span className="font-mono text-gray-600 dark:text-zinc-300">{fmtTok(tok)}</span>
-                      </div>
-                      <div className="w-full h-1 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden">
-                        <div
-                          style={{ width: `${Math.max(3, pct)}%` }}
-                          className="h-full rounded-full bg-indigo-500/80"
-                        />
-                      </div>
-                    </button>
-                  );
-                })
+              {models.length === 0 ? (
+                <div className="py-8 text-center text-xs text-gray-400">
+                  {tUi(lang, 'stats_no_model_data')}
+                </div>
               ) : (
-                <div className="py-8 text-center text-xs text-gray-400">
-                  {tUi(lang, 'stats_no_project_data')}
+                <div className="flex flex-col gap-2.5">
+                  {/* 连续占比条 */}
+                  <div className="w-full h-2 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden flex gap-px">
+                    {modelSegments.map((s) => (
+                      <div
+                        key={s.model}
+                        style={{ width: `${s.pct}%`, backgroundColor: s.color }}
+                        title={`${s.model}: ${s.pct.toFixed(1)}%`}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    {models.map((m, idx) => (
+                      <button
+                        key={m.requestedModel}
+                        type="button"
+                        onClick={() => onSelectModel(m.requestedModel)}
+                        className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                          selectedModelFilter === m.requestedModel
+                            ? 'bg-blue-50 dark:bg-blue-500/10'
+                            : 'hover:bg-gray-50 dark:hover:bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: MODEL_COLORS[idx % MODEL_COLORS.length] }}
+                          />
+                          <span className="text-[11px] font-semibold font-mono text-gray-900 dark:text-zinc-100 truncate">
+                            {m.requestedModel}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono text-[10.5px] tabular-nums shrink-0">
+                          <span className="text-gray-500 dark:text-zinc-400 w-12 text-right">
+                            {fmtTok(m.totalTokens)}
+                          </span>
+                          <span className="text-emerald-600 dark:text-emerald-400 w-11 text-right font-semibold">
+                            {m.cacheHitRate.toFixed(0)}%
+                          </span>
+                          <span className="text-gray-600 dark:text-zinc-300 w-10 text-right">
+                            {(m.avgTtftMs || 0) > 0 ? `${((m.avgTtftMs || 0) / 1000).toFixed(1)}s` : '-'}
+                          </span>
+                          <span className="text-sky-600 dark:text-sky-400 w-14 text-right font-semibold">
+                            {(m.avgTps || 0) > 0 ? `${(m.avgTps || 0).toFixed(0)} t/s` : '-'}
+                          </span>
+                          <span className="text-gray-500 dark:text-zinc-400 w-9 text-right">
+                            {m.sharePercentage.toFixed(0)}%
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {scopedRecords.slice(0, 6).map((r) => (
+            </section>
+
+            <section className="md:col-span-6 bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-2xl p-4 shadow-xs flex flex-col gap-3">
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5 gap-2">
+                <div className="inline-flex p-0.5 rounded-lg bg-gray-100/90 dark:bg-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('workspaces')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                      detailTab === 'workspaces'
+                        ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-white shadow-2xs'
+                        : 'text-gray-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {tUi(lang, 'stats_tab_workspaces_short')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('requests')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all cursor-pointer ${
+                      detailTab === 'requests'
+                        ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-white shadow-2xs'
+                        : 'text-gray-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {tUi(lang, 'stats_recent_calls')}
+                  </button>
+                </div>
                 <button
-                  key={r.id}
                   type="button"
-                  onClick={() => onSelectRecord(r)}
-                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors font-mono text-[10.5px] cursor-pointer"
+                  onClick={() => onOpenLedger(focusedModel ? focusedModel.requestedModel : '')}
+                  className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-0.5 cursor-pointer"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-gray-400 shrink-0">{r.time.includes(' ') ? r.time.split(' ')[1] : r.time}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[9.5px] font-semibold truncate max-w-[96px]">
-                      {r.workspace}
-                    </span>
-                    <span className="truncate text-gray-800 dark:text-zinc-200 font-semibold">
-                      {r.sessionTitle || r.requestedModel}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 text-[10px]">
-                    <span className="text-gray-700 dark:text-zinc-300">
-                      {r.tokensPerSecond > 0 ? `${r.tokensPerSecond.toFixed(0)} t/s` : '-'}
-                    </span>
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {fmtTok(r.inputTokens + r.cachedTokens + r.outputTokens)}
-                    </span>
-                  </div>
+                  <span>{tUi(lang, 'stats_view_ledger')}</span>
+                  <ChevronRight className="w-3 h-3" />
                 </button>
-              ))}
-              {scopedRecords.length === 0 && (
-                <div className="py-8 text-center text-xs text-gray-400">
-                  {tUi(lang, 'stats_no_ledger_records')}
+              </div>
+
+              {detailTab === 'workspaces' ? (
+                <div className="flex flex-col gap-1.5">
+                  {(focusedModel?.topWorkspaces?.length ?? 0) > 0 ? (
+                    (focusedModel?.topWorkspaces || []).slice(0, 5).map(([ws, tok]) => {
+                      const pct = focusedModel && focusedModel.totalTokens > 0 ? (tok / focusedModel.totalTokens) * 100 : 0;
+                      return (
+                        <button
+                          key={ws}
+                          type="button"
+                          onClick={() => onSelectProject(ws)}
+                          className="flex flex-col gap-1 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="flex items-center gap-1.5 font-semibold text-gray-800 dark:text-zinc-200 truncate">
+                              <FolderGit2 className="w-3 h-3 text-indigo-500 shrink-0" />
+                              <span className="truncate">{ws}</span>
+                            </span>
+                            <span className="font-mono text-gray-600 dark:text-zinc-300 shrink-0">
+                              {fmtTok(tok)} ({pct.toFixed(0)}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-1 rounded-full bg-gray-100 dark:bg-white/[0.06] overflow-hidden">
+                            <div
+                              style={{ width: `${Math.max(3, pct)}%` }}
+                              className="h-full rounded-full bg-indigo-500/80"
+                            />
+                          </div>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="py-8 text-center text-xs text-gray-400">
+                      {tUi(lang, 'stats_no_project_data')}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {scopedRecords.slice(0, 6).map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => onSelectRecord(r)}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-gray-50 dark:hover:bg-white/[0.03] transition-colors font-mono text-[10.5px] cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-gray-400 shrink-0">{r.time.includes(' ') ? r.time.split(' ')[1] : r.time}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[9.5px] font-semibold truncate max-w-[96px]">
+                          {r.workspace}
+                        </span>
+                        <span className="truncate text-gray-800 dark:text-zinc-200 font-semibold">
+                          {r.sessionTitle || r.requestedModel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                        <span className="text-gray-700 dark:text-zinc-300">
+                          {r.tokensPerSecond > 0 ? `${r.tokensPerSecond.toFixed(0)} t/s` : '-'}
+                        </span>
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          {fmtTok(r.inputTokens + r.cachedTokens + r.outputTokens)}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                  {scopedRecords.length === 0 && (
+                    <div className="py-8 text-center text-xs text-gray-400">
+                      {tUi(lang, 'stats_no_ledger_records')}
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
-          )}
-        </section>
+            </section>
+          </>
+        )}
       </div>
     </div>
   );

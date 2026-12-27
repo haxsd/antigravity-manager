@@ -43,6 +43,7 @@ import {
   isTauri,
 } from '../api';
 import { tUi } from '../i18n/ui';
+import { isBridgeDailyReady } from '../utils/uxHelpers';
 
 interface BridgeProps {
   lang: string;
@@ -260,6 +261,8 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const [publicOverride, setPublicOverride] = useState('');
   const [redirectHosts, setRedirectHosts] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showWizard, setShowWizard] = useState(false);
+  const [manageExpanded, setManageExpanded] = useState(false);
   const [powerConfirmOpen, setPowerConfirmOpen] = useState(false);
   const [altTunnelExpanded, setAltTunnelExpanded] = useState(false);
   const [altTunnelChoice, setAltTunnelChoice] = useState<'quick' | 'funnel' | null>(null);
@@ -732,6 +735,15 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
   const s1Done = !!workspace;
   const s2Done = running && tunnelReady;
   const s3Done = grants.length > 0;
+  const dailyReady = isBridgeDailyReady({
+    hasWorkspace: s1Done,
+    running,
+    tunnelReady,
+    grantCount: grants.length,
+  });
+  const compactDaily = dailyReady && !showWizard;
+  const hasManageActivity = running || grants.length > 0 || audit.length > 0 || checkpoints.length > 0;
+  const showManageSection = compactDaily || hasManageActivity || manageExpanded;
 
   const advancedSummary = t('bridge_advanced_summary')
     .replace('{{port}}', String(config?.port ?? 8787))
@@ -836,19 +848,20 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
               {config?.writes_paused ? t('bridge_btn_paused') : t('bridge_btn_pause')}
             </button>
           )}
-          <button
-            onClick={() => void handleToggleService(!running)}
-            disabled={busy === 'service' || (!running && !s1Done)}
-            className={running ? ghostBtn : darkBtn}
-            title={!s1Done && !running ? t('bridge_step2_need_folder') : undefined}
-          >
-            {busy === 'service' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Power className="h-3.5 w-3.5" />
-            )}
-            {running ? t('bridge_btn_stop') : t('bridge_btn_start')}
-          </button>
+          {running && (
+            <button
+              onClick={() => void handleToggleService(false)}
+              disabled={busy === 'service'}
+              className={ghostBtn}
+            >
+              {busy === 'service' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Power className="h-3.5 w-3.5" />
+              )}
+              {t('bridge_btn_stop')}
+            </button>
+          )}
           <button
             onClick={() => void handleRefresh()}
             disabled={busy === 'refresh'}
@@ -897,7 +910,100 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
         </div>
       )}
 
+      {/* ---------- 日常运行态紧凑总览（完成 3 步且有授权客户端后自动折叠向导） ---------- */}
+      {compactDaily && (
+        <section className="rounded-2xl border border-emerald-500/25 bg-white/85 dark:border-emerald-400/25 dark:bg-[#141419]/85 backdrop-blur-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06] px-2.5 py-1 text-xs font-mono text-slate-700 dark:text-zinc-200 max-w-[320px] truncate" title={workspace}>
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                {workspace}
+              </span>
+              <Badge tone={profileId === 'readonly' ? 'ok' : profileId === 'power' ? 'bad' : 'info'}>
+                {t(`bridge_profile_${profileId}`)}
+              </Badge>
+              <Badge tone="info">{providerLabel}</Badge>
+              {health && <Badge tone={healthTone}>{healthLabel}</Badge>}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowWizard(true)}
+              className={ghostBtn}
+            >
+              {t('bridge_daily_expand_wizard')}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2.5">
+            <Globe2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="min-w-0 flex-1 select-all truncate font-mono text-xs text-emerald-800 dark:text-emerald-300">
+              {mcpEndpoint}
+            </span>
+            <button
+              onClick={() => void copy(mcpEndpoint, 'endpoint')}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+            >
+              {copied === 'endpoint' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copied === 'endpoint' ? t('bridge_copied') : t('bridge_copy_url')}
+            </button>
+            <button
+              onClick={() => void handleProbe()}
+              disabled={busy === 'probe'}
+              className="shrink-0 rounded-lg border border-emerald-600/30 px-2 py-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/10 disabled:opacity-50 dark:text-emerald-400"
+            >
+              {busy === 'probe' ? <Loader2 className="h-3 w-3 animate-spin" /> : t('bridge_step2_test')}
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <button
+              onClick={() => void handlePairing()}
+              disabled={busy === 'pairing'}
+              className={`shrink-0 ${primaryBtn}`}
+            >
+              {busy === 'pairing' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <KeyRound className="h-3.5 w-3.5" />
+              )}
+              {t('bridge_daily_new_code')}
+            </button>
+            {pairing ? (
+              <div className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-blue-400/50 bg-blue-500/[0.05] px-3 py-2">
+                <button
+                  onClick={() => void copy(pairing.code, 'pairing')}
+                  className="select-all font-mono text-lg tracking-[0.2em] text-slate-900 dark:text-zinc-100 cursor-pointer"
+                  title={t('bridge_pairing_hint')}
+                >
+                  {pairing.code}
+                </button>
+                <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                  <Clock className="h-3 w-3" />
+                  {t('bridge_pairing_left').replace('{{s}}', String(pairingLeft))}
+                </span>
+              </div>
+            ) : (
+              <span className="text-[11px] text-slate-500 dark:text-zinc-500">
+                {t('bridge_step3_authorized_hint')}
+              </span>
+            )}
+          </div>
+          {probe && <p className="text-[11px] text-slate-500 dark:text-zinc-500">{probe}</p>}
+        </section>
+      )}
+
+      {dailyReady && showWizard && (
+        <div className="flex justify-end">
+          <button type="button" onClick={() => setShowWizard(false)} className={ghostBtn}>
+            <ChevronUp className="h-3.5 w-3.5" />
+            {t('bridge_daily_collapse_wizard')}
+          </button>
+        </div>
+      )}
+
       {/* ---------- Step 1：选文件夹 + 权限 ---------- */}
+      {!compactDaily && (
+      <>
       <StepCard
         step={1}
         done={s1Done}
@@ -1448,23 +1554,9 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
                 </button>
               </div>
               {tunnelReady && mcpEndpoint && (
-                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 dark:border-white/[0.08] dark:bg-white/[0.04]">
-                  <span className="min-w-0 flex-1 select-all truncate font-mono text-[11px] text-slate-700 dark:text-zinc-300">
-                    {mcpEndpoint}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void copy(mcpEndpoint, 'guide-endpoint')}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
-                  >
-                    {copied === 'guide-endpoint' ? (
-                      <Check className="h-3 w-3" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    {copied === 'guide-endpoint' ? t('bridge_copied') : t('bridge_copy_url')}
-                  </button>
-                </div>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {t('bridge_step3_copy_above_hint')}
+                </p>
               )}
             </div>
 
@@ -1547,8 +1639,11 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
           </div>
         )}
       </StepCard>
+      </>
+      )}
 
-      {/* ---------- 管理区：3 Tab ---------- */}
+      {/* ---------- 管理区：3 Tab（日常态直出首屏；首次未启动且无记录时默认折叠） ---------- */}
+      {showManageSection ? (
       <section className="rounded-2xl border border-slate-200/80 bg-white/80 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#141419]/80">
         <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -1742,6 +1837,25 @@ export const Bridge: React.FC<BridgeProps> = ({ lang }) => {
             </ul>
           ))}
       </section>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setManageExpanded(true)}
+          className="w-full rounded-2xl border border-slate-200/80 bg-white/70 dark:border-white/[0.08] dark:bg-[#141419]/70 px-4 py-3 flex items-center justify-between gap-3 text-left hover:border-slate-300 dark:hover:border-white/[0.14] transition-colors"
+        >
+          <span className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-zinc-200">
+            <History className="h-4 w-4 text-slate-400" />
+            {t('bridge_manage_title')}
+            <span className="text-[11px] font-normal text-slate-400 dark:text-zinc-500">
+              (0)
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400">
+            {t('bridge_manage_show')}
+            <ChevronDown className="h-3.5 w-3.5" />
+          </span>
+        </button>
+      )}
 
       {/* ---------- 高级设置（默认折叠） ---------- */}
       <section className="rounded-2xl border border-slate-200/80 bg-white/60 dark:border-white/[0.08] dark:bg-[#141419]/60 backdrop-blur-xl">

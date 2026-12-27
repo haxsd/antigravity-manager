@@ -14,6 +14,7 @@ import {
   saveLastTab,
   hydrateUiStateFromConfig,
 } from './utils/uiState';
+import type { PageNavIntent } from './utils/uxHelpers';
 
 // 按窗口/路由懒加载重型页面，确保 mini 悬浮窗不解析 Stats/Accounts/Settings 等大模块
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
@@ -55,11 +56,22 @@ export function App() {
     initialTabRef.current = resolveInitialTab();
   }
   const [currentTab, setCurrentTab] = useState<TabId>(initialTabRef.current.tab);
+  const [navIntent, setNavIntent] = useState<PageNavIntent | null>(null);
+  const navNonceRef = useRef(0);
   const userChangedTabRef = useRef(false);
   const handleTabChange = useCallback((tab: TabId) => {
     userChangedTabRef.current = true;
+    setNavIntent(null);
     setCurrentTab(tab);
     saveLastTab(tab);
+  }, []);
+  const handleNavigate = useCallback((intent: Omit<PageNavIntent, 'nonce'>) => {
+    userChangedTabRef.current = true;
+    navNonceRef.current += 1;
+    const nextIntent: PageNavIntent = { ...intent, nonce: navNonceRef.current };
+    setNavIntent(nextIntent);
+    setCurrentTab(intent.tab);
+    saveLastTab(intent.tab);
   }, []);
   const [theme, setTheme] = useState<'light' | 'dark'>(detectInitialTheme);
   const themeRef = useRef<'light' | 'dark'>(theme);
@@ -416,12 +428,12 @@ export function App() {
 
   // 隔离主题状态与重型页面树：切换深浅色时仅刷新 Navbar 图标，页面内容通过 CSS .dark 零开销响应，跳过 React 重渲染
   const mainPageContent = useMemo(() => {
-    if (currentTab === 'dashboard') return <Dashboard lang={lang} />;
-    if (currentTab === 'accounts') return <Accounts lang={lang} />;
-    if (currentTab === 'stats') return <Stats lang={lang} />;
+    if (currentTab === 'dashboard') return <Dashboard lang={lang} onNavigate={handleNavigate} />;
+    if (currentTab === 'accounts') return <Accounts lang={lang} navIntent={navIntent} />;
+    if (currentTab === 'stats') return <Stats lang={lang} navIntent={navIntent} />;
     if (currentTab === 'bridge') return <Bridge lang={lang} />;
-    return <Settings lang={lang} />;
-  }, [currentTab, lang, localeVersion]);
+    return <Settings lang={lang} navIntent={navIntent} />;
+  }, [currentTab, lang, localeVersion, navIntent, handleNavigate]);
 
   if (isMiniWindow) {
     return (
