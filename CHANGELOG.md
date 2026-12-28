@@ -5,6 +5,24 @@
 
 ---
 
+## v1.6.5 (2026-12-28)
+
+### 中文
+
+**六大核心页面用户视角交互重构、账号列表列宽与双栏配额池优化、前端单测纳入 CI**
+
+- **仪表盘与账号管理体验升级**：仪表盘移除无交互的本地算力卡片、收敛主卡占位与假脚注，补齐 5h/7d 配额展示、0 账号引导、KPI 快捷跳转与备用账号原生下拉；账号管理隐藏 0 数量档位与冗余徽章，限制仅手柄拖拽排序、防误触当前使用账号、修复批量刷新并补齐空态与导入导出交互；调整列表列宽比例（放宽邮箱与右侧快捷控制台）并将 Gemini / Claude 配额池双栏断点提前至 `960px`，兼顾默认窗口、高 DPI 缩放与窄屏无溢出。
+- **统计、桥接、设置与悬浮小窗重构**：统计页重构趋势卡为单指标切换、去重模型榜、修正窄屏 Tab 换行，本地用量聚焦 Antigravity 桌面端；网页桥接收敛为日常就绪紧凑总览，移除重复启动按钮与端点框并折叠空管理区；设置页重构为 4 个清晰标签页并适配平台文案与文件夹选择；迷你悬浮窗在隐藏 Claude 池时保留切号错误提示。
+- **导航、多语言与工程质量**：移除顶栏常驻检查更新按钮，同步补齐中/英/日/俄 4 语言包文案；新增 `uxHelpers` 前端纯逻辑单测并纳入 GitHub Actions CI，对齐发布工作流 Node 22 基线。
+
+### English
+
+**User-Focused Redesign Across 6 Core Views, Balanced Accounts Table Layout, and Frontend Unit Tests in CI**
+
+- **Dashboard & Accounts UX Overhaul**: removed the non-interactive local compute card from Dashboard, streamlined hero placeholders and footnotes, and added 5h/7d quota visibility, zero-account onboarding, KPI jump shortcuts, and a native reserve-account selector; hid zero-count tier tabs and redundant badges in Accounts, restricted drag-to-reorder to the handle, prevented accidental clicks on the active account, fixed batch refresh, completed empty states and import/export flows, and rebalanced table column widths (widening email and right-side quick controls) with a `960px` two-column breakpoint for Gemini/Claude quota pools.
+- **Stats, Bridge, Settings & Mini Popover Streamlining**: converted the Stats trend card to single-metric switching, deduplicated the model leaderboard, fixed narrow-screen tab wrapping, and focused local usage on Antigravity Desktop; simplified Bridge into a compact daily-ready overview by removing duplicate start buttons/endpoint boxes and collapsing empty management sections; reorganized Settings into 4 focused tabs with platform-aware labels and folder pickers; preserved switch-error notices in the Mini Popover when Claude pools are hidden.
+- **Navbar, 4-Locale Sync & CI Hygiene**: removed the persistent navbar update button and updated zh/en/ja/ru locale packs; added pure-logic `uxHelpers` tests to CI and aligned the release workflow on Node 22.
+
 ## v1.6.4 (2026-12-26)
 
 ### 中文
