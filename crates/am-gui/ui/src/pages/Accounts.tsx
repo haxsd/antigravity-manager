@@ -1625,12 +1625,12 @@ export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
         </div>
       ) : viewMode === 'table' ? (
         <div className="bg-white dark:bg-[#16181e] border border-slate-200/90 dark:border-white/[0.10] rounded-xl overflow-x-auto mini-scroll shadow-2xs relative w-full">
-          <table className="w-full min-w-[580px] text-left border-collapse table-fixed">
+          <table className="w-full min-w-[680px] text-left border-collapse table-fixed">
             <colgroup>
               <col className="w-[44px]" />
-              <col className="w-[196px] xl:w-[264px]" />
+              <col className="w-[236px] lg:w-[268px] xl:w-[300px]" />
               <col className="w-auto" />
-              <col className="w-[136px]" />
+              <col className="w-[168px] lg:w-[176px]" />
             </colgroup>
 
             <thead className="bg-gray-50/80 dark:bg-[#16171b]/80 border-b border-gray-200/60 dark:border-white/5 text-gray-500 dark:text-zinc-400">
@@ -1650,10 +1650,10 @@ export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
                 <th className="px-2.5 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px]">
                   <div className="flex items-center justify-between gap-1">
                     <span className="whitespace-nowrap">{tUi(lang, 'quota_pools')}</span>
-                    <span className="hidden xl:inline text-[9px] text-gray-400 font-normal whitespace-nowrap">{tUi(lang, 'quota_hint_stream_reservoir')}</span>
+                    <span className="hidden lg:inline text-[9px] text-gray-400 font-normal whitespace-nowrap">{tUi(lang, 'quota_hint_stream_reservoir')}</span>
                   </div>
                 </th>
-                <th className="px-1 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px] text-center w-[136px]">
+                <th className="px-2 py-2 font-medium text-gray-600 dark:text-zinc-300 text-[10.5px] text-center w-[168px] lg:w-[176px]">
                   <span>{tUi(lang, 'control_actions')}</span>
                 </th>
               </tr>
@@ -1941,7 +1941,7 @@ export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
                           </div>
                         </div>
                       ) : (
-                        <div className={`grid ${!hideClaudeQuota && acc.claudeQuota ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'} gap-2 w-full min-w-0 pr-1 items-stretch`}>
+                        <div className={`grid ${!hideClaudeQuota && acc.claudeQuota ? 'grid-cols-1 min-[960px]:grid-cols-2' : 'grid-cols-1'} gap-2 w-full min-w-0 pr-1 items-stretch`}>
                           <QuotaPoolDisplay pool="gemini" quota={acc.geminiQuota} lang={lang} />
                           {!hideClaudeQuota && acc.claudeQuota && (
                             <QuotaPoolDisplay pool="claude" quota={acc.claudeQuota} lang={lang} />
@@ -1951,8 +1951,8 @@ export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
                     </td>
 
                     {/* 栏 3：快捷控制台 (首行纯文字多端切号 + 次行操作工具) */}
-                    <td className="px-1.5 py-2 align-middle text-center whitespace-nowrap">
-                      <div className="p-1 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-[120px] mx-auto shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
+                    <td className="px-2 py-2 align-middle text-center whitespace-nowrap">
+                      <div className="p-1.5 rounded-[10px] bg-white/95 dark:bg-[#181920] border border-slate-200/75 dark:border-white/[0.06] w-[152px] lg:w-[160px] mx-auto shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col gap-1 items-center justify-center">
                         {/* 第一行：主切号动作按钮（明确语义 + 已绑定/可切换强区分） */}
                         <div className="w-full">
                           {[
@@ -2003,47 +2003,47 @@ export const Accounts: React.FC<AccountsProps> = ({ lang, navIntent }) => {
                         </div>
 
                         {/* 第二行：操作工具条 (横向 4 个图标按钮并排平铺) */}
-                        <div className="flex items-center justify-between w-full px-0.5 pt-0.5 border-t border-gray-200/40 dark:border-white/5">
+                        <div className="flex items-center justify-between w-full px-1 pt-1 border-t border-gray-200/40 dark:border-white/5">
                           <button
                             type="button"
                             onClick={() => handleRefreshOne(acc.id)}
-                            className="w-5 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 transition-colors flex items-center justify-center cursor-pointer"
+                            className="w-6 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 transition-colors flex items-center justify-center cursor-pointer"
                             title={tUi(lang, 'refresh_quotas')}
                             aria-label={tUi(lang, 'refresh_quotas')}
                           >
-                            <RefreshCw className="w-2.5 h-2.5" />
+                            <RefreshCw className="w-3 h-3" />
                           </button>
 
                           <button
                             type="button"
                             onClick={() => setActiveModal({ type: 'tags', account: acc })}
-                            className="w-5 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors flex items-center justify-center cursor-pointer"
+                            className="w-6 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors flex items-center justify-center cursor-pointer"
                             title={tUi(lang, 'acc_manage_tags')}
                             aria-label={tUi(lang, 'acc_manage_tags')}
                           >
-                            <Tag className="w-2.5 h-2.5" />
+                            <Tag className="w-3 h-3" />
                           </button>
 
                           {/* 下载单账号凭据 JSON 文件 */}
                           <button
                             type="button"
                             onClick={() => handleDownloadCredentialsJson(acc.id)}
-                            className="w-5 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 transition-colors flex items-center justify-center cursor-pointer"
+                            className="w-6 h-5 rounded hover:bg-gray-100 dark:hover:bg-[#202126] text-gray-500 hover:text-emerald-600 dark:text-zinc-400 dark:hover:text-emerald-400 transition-colors flex items-center justify-center cursor-pointer"
                             title={tUi(lang, 'acc_download_json')}
                             aria-label={tUi(lang, 'acc_download_json')}
                           >
-                            <Download className="w-2.5 h-2.5" />
+                            <Download className="w-3 h-3" />
                           </button>
 
                           {/* 删除账号按钮：唤起无损内嵌模态确认框 */}
                           <button
                             type="button"
                             onClick={() => setActiveModal({ type: 'deleteConfirm', account: acc })}
-                            className="w-5 h-5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-500 hover:text-rose-600 dark:text-rose-400 transition-colors flex items-center justify-center cursor-pointer"
+                            className="w-6 h-5 rounded hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-500 hover:text-rose-600 dark:text-rose-400 transition-colors flex items-center justify-center cursor-pointer"
                             title={tUi(lang, 'acc_delete')}
                             aria-label={tUi(lang, 'acc_delete')}
                           >
-                            <Trash2 className="w-2.5 h-2.5" />
+                            <Trash2 className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
