@@ -1,6 +1,6 @@
 //! OpenAI Chat Completions 协议转换器（支持 DeepSeek `reasoning_content`、内存回放与无损背压流）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -342,6 +342,8 @@ pub async fn execute_stream(
     let mut tools_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
     let mut finish = FinishReason::Stop;
     let mut saw_done = false;
+    let mut saw_finish_reason = false;
+    let mut active_index_map: HashMap<usize, usize> = HashMap::new();
 
     loop {
         let event = match reader.next_event().await {
@@ -357,8 +359,16 @@ pub async fn execute_stream(
             saw_done = true;
             break;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
+        let chunk = match serde_json::from_str::<Value>(trimmed) {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                tracing::warn!(
+                    raw_len = trimmed.len(),
+                    error = %err,
+                    "Skipped malformed JSON SSE chunk from OpenAI Chat upstream"
+                );
+                continue;
+            }
         };
 
         if let Some(err_val) = chunk.get("error").filter(|v| !v.is_null()) {
@@ -417,6 +427,9 @@ pub async fn execute_stream(
         if let Some(choices) = chunk.get("choices").and_then(Value::as_array) {
             for choice in choices {
                 if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    if !reason.is_empty() {
+                        saw_finish_reason = true;
+                    }
                     finish = match reason {
                         "length" => FinishReason::Length,
                         "tool_calls" => FinishReason::ToolUse,
@@ -456,7 +469,7 @@ pub async fn execute_stream(
                 }
                 if let Some(tcalls) = delta.get("tool_calls").and_then(Value::as_array) {
                     for tc in tcalls {
-                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let raw_idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                         let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
                         let func = tc.get("function").and_then(Value::as_object);
                         let name = func
@@ -468,6 +481,18 @@ pub async fn execute_stream(
                             .and_then(Value::as_str)
                             .unwrap_or("");
 
+                        let mut idx = active_index_map.get(&raw_idx).copied().unwrap_or(raw_idx);
+                        if let Some(existing) = tools_acc.get(&idx) {
+                            if !id.is_empty()
+                                && existing.0 != format!("call_{idx}")
+                                && existing.0 != id
+                            {
+                                let new_idx = tools_acc.keys().next_back().map_or(0, |k| k + 1);
+                                active_index_map.insert(raw_idx, new_idx);
+                                idx = new_idx;
+                            }
+                        }
+
                         let mut emit_start = false;
                         let entry = tools_acc.entry(idx).or_insert_with(|| {
                             emit_start = true;
@@ -478,7 +503,8 @@ pub async fn execute_stream(
                             };
                             (resolved_id, name.to_string(), String::new())
                         });
-                        if !id.is_empty() && entry.0.starts_with("call_") && entry.0 != id {
+                        let placeholder_id = format!("call_{idx}");
+                        if !id.is_empty() && entry.0 == placeholder_id && entry.0 != id {
                             entry.0 = id.to_string();
                             emit_start = true;
                         }
@@ -517,10 +543,16 @@ pub async fn execute_stream(
         }
     }
 
-    if !saw_done && text_acc.is_empty() && reasoning_acc.is_empty() && tools_acc.is_empty() {
+    if !saw_done && !saw_finish_reason {
+        tracing::warn!(
+            text_len = text_acc.len(),
+            reasoning_len = reasoning_acc.len(),
+            tool_count = tools_acc.len(),
+            "OpenAI Chat stream ended unexpectedly before completion"
+        );
         let _ = tx
             .send(Err(transport_failure(
-                "OpenAI Chat stream ended unexpectedly",
+                "OpenAI Chat stream ended unexpectedly before completion",
             )))
             .await;
         return;

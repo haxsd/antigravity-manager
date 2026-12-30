@@ -188,6 +188,7 @@ pub async fn execute_stream(
     let mut tools_by_item_id: HashMap<String, usize> = HashMap::new();
     let mut tools_list: Vec<(String, String, String)> = Vec::new();
     let mut finish = FinishReason::Stop;
+    let mut saw_terminal = false;
 
     loop {
         let (event_name, data) = match reader.next_event().await {
@@ -200,10 +201,19 @@ pub async fn execute_stream(
         };
         let trimmed = data.trim();
         if trimmed == "[DONE]" {
+            saw_terminal = true;
             break;
         }
-        let Ok(payload) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
+        let payload = match serde_json::from_str::<Value>(trimmed) {
+            Ok(payload) => payload,
+            Err(err) => {
+                tracing::warn!(
+                    raw_len = trimmed.len(),
+                    error = %err,
+                    "Skipped malformed JSON SSE event from OpenAI Responses upstream"
+                );
+                continue;
+            }
         };
         let kind = payload
             .get("type")
@@ -391,6 +401,7 @@ pub async fn execute_stream(
                 }
             }
             "response.completed" | "response.incomplete" => {
+                saw_terminal = true;
                 if kind == "response.incomplete" {
                     finish = FinishReason::Length;
                 }
@@ -441,6 +452,20 @@ pub async fn execute_stream(
         }
     }
 
+    if !saw_terminal {
+        tracing::warn!(
+            text_len = text_acc.len(),
+            reasoning_count = reasoning_items.len(),
+            tool_count = tools_list.len(),
+            "OpenAI Responses stream ended unexpectedly before completion"
+        );
+        let _ = tx
+            .send(Err(transport_failure(
+                "OpenAI Responses stream ended unexpectedly before completion",
+            )))
+            .await;
+        return;
+    }
     if !tools_list.is_empty() && finish == FinishReason::Stop {
         finish = FinishReason::ToolUse;
     }

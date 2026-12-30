@@ -639,14 +639,25 @@ async fn handle_executor_generate(
         GeminiAction::Stream => {
             let mut builder = GeminiStreamBuilder::new();
             let mut chunks = Vec::<GeminiResponseOut>::new();
+            let mut saw_done = false;
             while let Some(item) = rx.recv().await {
                 match item {
                     Ok(ev) => {
                         let is_done = matches!(ev, StreamEvent::Done(_));
                         chunks.extend(builder.apply(ev));
                         if is_done {
-                            chunks.push(builder.finish());
-                            break;
+                            saw_done = true;
+                            match builder.try_finish() {
+                                Ok(done_chunk) => {
+                                    chunks.push(done_chunk);
+                                    break;
+                                }
+                                Err(fail) => {
+                                    state.metrics.record_error(&fail.message);
+                                    tracing::warn!(status = %fail.status, detail = %fail.message, "Executor stream rejected malformed tool calls");
+                                    return failure_response(fail);
+                                }
+                            }
                         }
                     }
                     Err(fail) => {
@@ -656,17 +667,25 @@ async fn handle_executor_generate(
                     }
                 }
             }
+            if !saw_done {
+                let msg = "Executor upstream closed before stream completion".to_string();
+                state.metrics.record_error(&msg);
+                tracing::warn!(detail = %msg, "Executor stream closed before Done");
+                return gemini_error(StatusCode::BAD_GATEWAY, "UNAVAILABLE", msg);
+            }
             state.metrics.clear_error();
             Json(chunks).into_response()
         }
         GeminiAction::Generate => {
             let mut builder = GeminiStreamBuilder::new();
+            let mut saw_done = false;
             while let Some(item) = rx.recv().await {
                 match item {
                     Ok(ev) => {
                         let is_done = matches!(ev, StreamEvent::Done(_));
                         let _ = builder.apply(ev);
                         if is_done {
+                            saw_done = true;
                             break;
                         }
                     }
@@ -677,8 +696,23 @@ async fn handle_executor_generate(
                     }
                 }
             }
-            state.metrics.clear_error();
-            Json(builder.into_non_streaming()).into_response()
+            if !saw_done {
+                let msg = "Executor upstream closed before stream completion".to_string();
+                state.metrics.record_error(&msg);
+                tracing::warn!(detail = %msg, "Executor request closed before Done");
+                return gemini_error(StatusCode::BAD_GATEWAY, "UNAVAILABLE", msg);
+            }
+            match builder.try_into_non_streaming() {
+                Ok(resp) => {
+                    state.metrics.clear_error();
+                    Json(resp).into_response()
+                }
+                Err(fail) => {
+                    state.metrics.record_error(&fail.message);
+                    tracing::warn!(status = %fail.status, detail = %fail.message, "Executor request rejected malformed tool calls");
+                    failure_response(fail)
+                }
+            }
         }
         GeminiAction::CountTokens => unreachable!(),
     }
@@ -698,9 +732,18 @@ async fn stream_sse_response(
                 let is_done = matches!(ev, StreamEvent::Done(_));
                 initial_chunks.extend(builder.apply(ev));
                 if is_done {
-                    initial_chunks.push(builder.finish());
-                    already_done = true;
-                    break;
+                    match builder.try_finish() {
+                        Ok(done_chunk) => {
+                            initial_chunks.push(done_chunk);
+                            already_done = true;
+                            break;
+                        }
+                        Err(fail) => {
+                            metrics.record_error(&fail.message);
+                            tracing::warn!(status = %fail.status, detail = %fail.message, "Executor response rejected before SSE start due to malformed tool calls");
+                            return failure_response(fail);
+                        }
+                    }
                 }
                 if !initial_chunks.is_empty() {
                     break;
@@ -741,8 +784,22 @@ async fn stream_sse_response(
                         }
                     }
                     if is_done {
-                        let _ = sse_tx.send(Ok(encode_sse_chunk(&builder.finish()))).await;
-                        return;
+                        match builder.try_finish() {
+                            Ok(done_chunk) => {
+                                let _ = sse_tx.send(Ok(encode_sse_chunk(&done_chunk))).await;
+                                return;
+                            }
+                            Err(fail) => {
+                                metrics_stream.record_error(&fail.message);
+                                tracing::warn!(status = %fail.status, detail = %fail.message, "Executor stream failed due to malformed tool calls");
+                                let err_payload = serde_json::to_string(&fail.to_gemini_json())
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                let _ = sse_tx
+                                    .send(Ok(Bytes::from(format!("data: {err_payload}\n\n"))))
+                                    .await;
+                                return;
+                            }
+                        }
                     }
                 }
                 Err(fail) => {
@@ -757,6 +814,18 @@ async fn stream_sse_response(
                 }
             }
         }
+        let fail = TranslateFailure {
+            status: StatusCode::BAD_GATEWAY,
+            gemini_status: "UNAVAILABLE",
+            message: "Executor upstream closed before stream completion".to_string(),
+        };
+        metrics_stream.record_error(&fail.message);
+        tracing::warn!(status = %fail.status, detail = %fail.message, "Executor stream closed before completion");
+        let err_payload =
+            serde_json::to_string(&fail.to_gemini_json()).unwrap_or_else(|_| "{}".to_string());
+        let _ = sse_tx
+            .send(Ok(Bytes::from(format!("data: {err_payload}\n\n"))))
+            .await;
     });
 
     Response::builder()

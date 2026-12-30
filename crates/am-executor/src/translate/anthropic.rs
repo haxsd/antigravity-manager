@@ -321,6 +321,7 @@ pub async fn execute_stream(
     let mut input_tokens: Option<u64> = None;
     let mut cached_tokens: Option<u64> = None;
     let mut finish = FinishReason::Stop;
+    let mut saw_terminal = false;
 
     loop {
         let (event_name, data) = match reader.next_event().await {
@@ -331,8 +332,16 @@ pub async fn execute_stream(
                 return;
             }
         };
-        let Ok(payload) = serde_json::from_str::<Value>(data.trim()) else {
-            continue;
+        let payload = match serde_json::from_str::<Value>(data.trim()) {
+            Ok(payload) => payload,
+            Err(err) => {
+                tracing::warn!(
+                    raw_len = data.trim().len(),
+                    error = %err,
+                    "Skipped malformed JSON SSE event from Anthropic upstream"
+                );
+                continue;
+            }
         };
         let kind = payload
             .get("type")
@@ -535,6 +544,9 @@ pub async fn execute_stream(
                     .and_then(|d| d.get("stop_reason"))
                     .and_then(Value::as_str)
                 {
+                    if !reason.is_empty() {
+                        saw_terminal = true;
+                    }
                     finish = match reason {
                         "max_tokens" => FinishReason::Length,
                         "tool_use" => FinishReason::ToolUse,
@@ -561,7 +573,10 @@ pub async fn execute_stream(
                     }
                 }
             }
-            "message_stop" => break,
+            "message_stop" => {
+                saw_terminal = true;
+                break;
+            }
             "error" => {
                 let raw_msg = payload
                     .get("error")
@@ -575,6 +590,19 @@ pub async fn execute_stream(
         }
     }
 
+    if !saw_terminal {
+        tracing::warn!(
+            text_len = text_acc.len(),
+            tool_count = tools_recorded.len(),
+            "Anthropic stream ended unexpectedly before completion"
+        );
+        let _ = tx
+            .send(Err(transport_failure(
+                "Anthropic stream ended unexpectedly before completion",
+            )))
+            .await;
+        return;
+    }
     if !tools_recorded.is_empty() && finish == FinishReason::Stop {
         finish = FinishReason::ToolUse;
     }

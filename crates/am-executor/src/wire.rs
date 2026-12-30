@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -18,7 +19,7 @@ use am_core::config::ExecutorConfig;
 use crate::state::ExecutorError;
 use crate::translate::{
     FinishReason, InternalMessage, InternalPart, InternalRequest, InternalTool, InternalToolCall,
-    InternalToolChoice, StreamEvent, TokenUsage,
+    InternalToolChoice, StreamEvent, TokenUsage, TranslateFailure,
 };
 
 /// 官方客户端可接受的标准 base64 占位签名（`base64("skip_thought_signature_validator")`）
@@ -946,8 +947,9 @@ impl GeminiStreamBuilder {
             } => {
                 // 增量合并元数据（允许 id / name 分批到达，绝不覆盖已有 arguments）
                 let entry = self.tools.entry(index).or_default();
+                let placeholder_id = format!("call_{index}");
                 if !call_id.is_empty()
-                    && (entry.call_id.is_empty() || entry.call_id.starts_with("call_"))
+                    && (entry.call_id.is_empty() || entry.call_id == placeholder_id)
                 {
                     entry.call_id = call_id;
                 }
@@ -973,38 +975,46 @@ impl GeminiStreamBuilder {
         }
     }
 
-    pub fn finish(&self) -> GeminiResponseOut {
-        GeminiResponseOut {
+    pub fn try_finish(&self) -> Result<GeminiResponseOut, TranslateFailure> {
+        let outcome = self.collect_tool_parts();
+        if outcome.parts.is_empty() && !outcome.dropped.is_empty() {
+            return Err(malformed_tool_calls_failure(&outcome.dropped));
+        }
+        Ok(GeminiResponseOut {
             candidates: vec![GeminiCandidateOut {
                 content: GeminiContentOut {
                     role: "model",
-                    parts: self.tool_parts(),
+                    parts: outcome.parts,
                 },
                 finish_reason: Some(map_finish_reason(self.finish)),
                 index: 0,
             }],
             usage_metadata: self.usage.as_ref().map(map_usage),
             response_id: self.response_id.clone(),
-        }
+        })
     }
 
-    pub fn into_non_streaming(self) -> GeminiResponseOut {
+    pub fn try_into_non_streaming(self) -> Result<GeminiResponseOut, TranslateFailure> {
+        let outcome = self.collect_tool_parts();
+        if outcome.parts.is_empty() && !outcome.dropped.is_empty() {
+            return Err(malformed_tool_calls_failure(&outcome.dropped));
+        }
         let mut parts = Vec::new();
         if !self.thinking.trim().is_empty() {
             parts.push(GeminiPartOut {
-                text: Some(self.thinking.clone()),
+                text: Some(self.thinking),
                 thought: Some(true),
                 ..Default::default()
             });
         }
         if !self.text.is_empty() {
             parts.push(GeminiPartOut {
-                text: Some(self.text.clone()),
+                text: Some(self.text),
                 ..Default::default()
             });
         }
-        parts.extend(self.tool_parts());
-        GeminiResponseOut {
+        parts.extend(outcome.parts);
+        Ok(GeminiResponseOut {
             candidates: vec![GeminiCandidateOut {
                 content: GeminiContentOut {
                     role: "model",
@@ -1015,6 +1025,23 @@ impl GeminiStreamBuilder {
             }],
             usage_metadata: self.usage.as_ref().map(map_usage),
             response_id: self.response_id,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn finish(&self) -> GeminiResponseOut {
+        let outcome = self.collect_tool_parts();
+        GeminiResponseOut {
+            candidates: vec![GeminiCandidateOut {
+                content: GeminiContentOut {
+                    role: "model",
+                    parts: outcome.parts,
+                },
+                finish_reason: Some(map_finish_reason(self.finish)),
+                index: 0,
+            }],
+            usage_metadata: self.usage.as_ref().map(map_usage),
+            response_id: self.response_id.clone(),
         }
     }
 
@@ -1033,16 +1060,39 @@ impl GeminiStreamBuilder {
         }
     }
 
-    fn tool_parts(&self) -> Vec<GeminiPartOut> {
+    fn collect_tool_parts(&self) -> ToolPartsOutcome {
         if self.finish == FinishReason::Length {
-            return Vec::new();
+            if !self.tools.is_empty() {
+                tracing::warn!(
+                    dropped_count = self.tools.len(),
+                    "Dropped incomplete executor tool calls due to MAX_TOKENS truncation"
+                );
+            }
+            return ToolPartsOutcome {
+                parts: Vec::new(),
+                dropped: Vec::new(),
+            };
         }
-        self.tools
-            .values()
-            .filter(|t| !t.name.trim().is_empty())
-            .filter_map(|t| {
-                let args = parse_tool_arguments(&t.arguments)?;
-                Some(GeminiPartOut {
+        let mut parts = Vec::new();
+        let mut dropped = Vec::new();
+        for t in self.tools.values() {
+            if t.name.trim().is_empty() {
+                if !t.call_id.trim().is_empty() || !t.arguments.trim().is_empty() {
+                    tracing::warn!(
+                        call_id = %t.call_id,
+                        raw_args_len = t.arguments.len(),
+                        "Dropped executor tool call with empty function name"
+                    );
+                    dropped.push(DroppedToolCall {
+                        name: "<unnamed>".to_string(),
+                        raw_len: t.arguments.len(),
+                        error: "missing function name".to_string(),
+                    });
+                }
+                continue;
+            }
+            match parse_tool_arguments(&t.arguments) {
+                Ok(args) => parts.push(GeminiPartOut {
                     function_call: Some(GeminiFunctionCallOut {
                         name: t.name.clone(),
                         args,
@@ -1050,20 +1100,98 @@ impl GeminiStreamBuilder {
                     }),
                     thought_signature: Some(PLACEHOLDER_THOUGHT_SIGNATURE.to_string()),
                     ..Default::default()
-                })
-            })
-            .collect()
+                }),
+                Err(err) => {
+                    tracing::warn!(
+                        tool_name = %t.name,
+                        call_id = %t.call_id,
+                        raw_args_len = t.arguments.len(),
+                        error = %err,
+                        "Dropped executor tool call with malformed JSON arguments"
+                    );
+                    dropped.push(DroppedToolCall {
+                        name: t.name.clone(),
+                        raw_len: t.arguments.len(),
+                        error: err,
+                    });
+                }
+            }
+        }
+        ToolPartsOutcome { parts, dropped }
     }
 }
 
-fn parse_tool_arguments(raw: &str) -> Option<Value> {
-    if raw.trim().is_empty() {
-        return Some(json!({}));
+struct DroppedToolCall {
+    name: String,
+    raw_len: usize,
+    error: String,
+}
+
+struct ToolPartsOutcome {
+    parts: Vec<GeminiPartOut>,
+    dropped: Vec<DroppedToolCall>,
+}
+
+fn malformed_tool_calls_failure(dropped: &[DroppedToolCall]) -> TranslateFailure {
+    let first = &dropped[0];
+    let detail = truncate_chars(&first.error, 160);
+    let message = if dropped.len() == 1 {
+        format!(
+            "Executor model produced malformed tool call arguments for '{}' ({} bytes): {detail}",
+            first.name, first.raw_len
+        )
+    } else {
+        format!(
+            "Executor model produced malformed tool call arguments for {} tool call(s) (first: '{}', {} bytes): {detail}",
+            dropped.len(),
+            first.name,
+            first.raw_len
+        )
+    };
+    TranslateFailure {
+        status: StatusCode::BAD_GATEWAY,
+        gemini_status: "UNAVAILABLE",
+        message,
     }
-    match serde_json::from_str::<Value>(raw).ok()? {
-        Value::Object(map) => Some(Value::Object(map)),
-        Value::Null => Some(json!({})),
-        _ => None,
+}
+
+fn json_type_name(val: &Value) -> &'static str {
+    match val {
+        Value::Array(_) => "array",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Object(_) => "object",
+        Value::String(_) => "string",
+        Value::Null => "null",
+    }
+}
+
+fn parse_tool_arguments(raw: &str) -> Result<Value, String> {
+    if raw.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => Ok(Value::Object(map)),
+        Ok(Value::Null) => Ok(json!({})),
+        Ok(Value::String(inner)) => {
+            let trimmed = inner.trim();
+            if trimmed.is_empty() {
+                return Ok(json!({}));
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(Value::Object(map)) => Ok(Value::Object(map)),
+                Ok(Value::Null) => Ok(json!({})),
+                Ok(_) | Err(_) => Err(
+                    "double-encoded tool arguments string did not decode to a JSON object"
+                        .to_string(),
+                ),
+            }
+        }
+        Ok(other) => Err(format!(
+            "expected JSON object for tool arguments, got {}",
+            json_type_name(&other)
+        )),
+        Err(err) => Err(err.to_string()),
     }
 }
 
